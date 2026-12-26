@@ -38,12 +38,6 @@ To check by hand, or to change what is hidden, press and hold the app icon and t
 - `android/` holds the app.
 - `npm install`, `npx playwright install chromium` and `npm test` check the rules against stand-in pages.
 
-To publish a new version, build with the next number and the signing key, then attach the APK to a GitHub release tagged with the same number, such as `v2`:
-
-```
-export QUIETFEED_KEYSTORE=/path/to/release.jks QUIETFEED_KEYSTORE_PASSWORD=...
-cd android
-gradle :app:assembleRelease -PbuildNumber=2 -PupdateRepo=nlfn/instagram-lite
-```
+Every push to `main` that changes the app or its rules tests, builds, signs and publishes a new release. The signing key is stored as the repository secrets `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD`.
 
 Never commit the signing key, and keep a backup of it. Without that key, an update cannot install over the existing app.

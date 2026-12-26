@@ -1,0 +1,55 @@
+# Tests, builds, signs and publishes a new version whenever the app changes on main.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: ['rules/**', 'android/**', '.github/workflows/release.yml']
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add the KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets, then re-run this job."
+            exit 1
+          fi
+          printf %s "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/release.jks" -alias quietfeed \
+            -storepass "$(printf %s "$KEYSTORE_PASSWORD" | tr -d '[:space:]')" > /dev/null
+      - name: Test the rules
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 8.14.3
+      - name: Build
+        working-directory: android
+        env:
+          QUIETFEED_KEYSTORE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          export QUIETFEED_KEYSTORE_PASSWORD="$(printf %s "$KEYSTORE_PASSWORD" | tr -d '[:space:]')"
+          gradle :app:assembleRelease -PbuildNumber=${{ github.run_number }} -PupdateRepo=${{ github.repository }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.run_number }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk quiet-feed.apk
+          git log -1 --pretty=%s > "$RUNNER_TEMP/notes.txt"
+          gh release create "v$VERSION" quiet-feed.apk --target "$GITHUB_SHA" --title "Version $VERSION" --notes-file "$RUNNER_TEMP/notes.txt"
