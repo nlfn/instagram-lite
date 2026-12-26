@@ -6,6 +6,7 @@ It is a personal project and is not connected to Instagram or Meta.
 ## What it does
 
 - Opens your Following feed instead of the mixed home feed.
+- Shows stories on their own page. Tap the Stories button on the feed to open it.
 - Hides ads, "Suggested for you" posts, and reels in the feed.
 - Removes the Reels tab and the Explore grid. Searching for people still works.
 - Plays a reel that someone sends you or that you open from a link, and stops you scrolling to the next one.

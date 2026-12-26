@@ -16,6 +16,9 @@
 
   const FOLLOWING_URL = '/?variant=following';
   const SEARCH_URL = '/explore/search/';
+  // Instagram leaves stories off the Following feed, so they get a page of their
+  // own: the normal home page with everything except the stories row hidden.
+  const STORIES_URL = '/?quietfeed=stories';
 
   // Exact labels, compared in lower case. Add your own wording here if your
   // Instagram is not in English.
@@ -29,6 +32,10 @@
     return new URLSearchParams(search).get('variant') === 'following';
   }
 
+  function isStories(search) {
+    return new URLSearchParams(search).get('quietfeed') === 'stories';
+  }
+
   // The id of the single reel an address points at, or null.
   // Matches /reel/ID/, /reels/ID/ and /username/reel/ID/, but not /reels/audio/123/.
   function reelId(path) {
@@ -39,7 +46,7 @@
   // Where an address should go instead, or null to leave it alone.
   function redirectFor(path, search, settings) {
     const home = settings.followingFeed ? FOLLOWING_URL : '/';
-    if (path === '/' && settings.followingFeed && !isFollowing(search)) return FOLLOWING_URL;
+    if (path === '/' && settings.followingFeed && !isFollowing(search) && !isStories(search)) return FOLLOWING_URL;
     if (settings.blockReels && /^\/reels(\/|$)/.test(path) && !reelId(path)) return home;
     if (settings.blockExplore) {
       // The search box lives under Explore, so go to it and skip the grid.
@@ -57,6 +64,11 @@
       get(key) { try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; } },
       set(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch { /* storage blocked */ } },
     };
+
+    // True for as long as this page is open, because Instagram may tidy up the
+    // address, and returns to plain "/" when a story is closed.
+    const openedForStories = location.pathname === '/' && isStories(location.search);
+    const onStoriesPage = () => openedForStories && settings.followingFeed && location.pathname === '/';
 
     // If Instagram keeps undoing a redirect, give up for a minute rather than
     // reloading forever. The page rules below still filter whatever is shown.
@@ -79,6 +91,13 @@
           margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important;
         }
         [data-quietfeed-gone] { display: none !important; }
+        [data-quietfeed-stories] main article, [data-quietfeed-rest] { display: none !important; }
+        #quietfeed-button {
+          position: fixed; z-index: 2147483647; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom));
+          min-height: 48px; padding: 0 20px; border: 1px solid #ffffff40; border-radius: 24px;
+          background: #1f4d45; color: #fff; font: 600 15px system-ui, sans-serif;
+        }
+        #quietfeed-empty { position: fixed; top: 40%; left: 0; right: 0; text-align: center; font: 16px system-ui, sans-serif; }
         [data-quietfeed-locked] { overflow-y: hidden !important; overscroll-behavior: contain !important; }
       `;
       if (settings.blockReels) css += 'a[href="/reels/"], a[href="/reels"] { display: none !important; }';
@@ -101,7 +120,7 @@
       lastHref = location.href;
       queueScan();
       const target = redirectFor(location.pathname, location.search, settings);
-      if (target && go(target)) return;
+      if (target && !onStoriesPage() && go(target)) return;
 
       const id = reelId(location.pathname);
       const drifted = settings.blockReels && openReel && id && id !== openReel;
@@ -119,7 +138,7 @@
     }
 
     function cleanFeed() {
-      if (location.pathname !== '/') return;
+      if (location.pathname !== '/' || onStoriesPage()) return;
       for (const article of document.querySelectorAll('article')) {
         let hide = settings.hideFeedReels && !!article.querySelector('a[href*="/reel/"]');
         if (!hide && settings.hideSuggested) {
@@ -151,6 +170,61 @@
         box = box.parentElement;
       }
       return box;
+    }
+
+    // -- Stories --
+    const FEED_CONTENT = 'article, video, a[href^="/p/"], a[href*="/reel/"]';
+
+    // The row of story circles: the largest box around the first circle that
+    // holds no posts.
+    function findStoriesRow(main) {
+      const circle = [...main.querySelectorAll('a[href^="/stories/"], canvas, [aria-label*="story" i]')]
+        .find((el) => !el.closest('article'));
+      if (!circle) return null;
+      let row = circle;
+      while (row.parentElement !== main && !row.parentElement.querySelector(FEED_CONTENT)) row = row.parentElement;
+      return row;
+    }
+
+    function showOnlyStories() {
+      const active = onStoriesPage();
+      document.documentElement.toggleAttribute('data-quietfeed-stories', active);
+      const rest = new Set();
+      const main = active && document.querySelector('main, [role="main"]');
+      const row = main && findStoriesRow(main);
+      // Hiding the whole feed, not only its posts, also stops it loading more.
+      for (let el = row; el && el !== main; el = el.parentElement) {
+        for (let next = el.nextElementSibling; next; next = next.nextElementSibling) rest.add(next);
+      }
+      for (const el of document.querySelectorAll('[data-quietfeed-rest]')) {
+        if (!rest.has(el)) el.removeAttribute('data-quietfeed-rest');
+      }
+      rest.forEach((el) => el.setAttribute('data-quietfeed-rest', ''));
+      showExtra('p', 'quietfeed-empty', active && !row && waitedForStories ? 'No stories to show right now' : '');
+    }
+    let waitedForStories = false;
+    if (openedForStories) setTimeout(() => { waitedForStories = true; queueScan(); }, 10000);
+
+    // Switches between the feed and the stories page. Hidden until you are logged in.
+    function showButton() {
+      const loggedIn = document.querySelector('a[href^="/direct/"], a[href="/reels/"], article');
+      const wanted = settings.followingFeed && location.pathname === '/' && loggedIn;
+      const button = showExtra('button', 'quietfeed-button', wanted ? (onStoriesPage() ? 'Back to feed' : 'Stories') : '');
+      if (button) button.onclick = () => location.assign(onStoriesPage() ? FOLLOWING_URL : STORIES_URL);
+    }
+
+    // Adds, updates or removes one of our own elements. They sit outside <body>
+    // so that Instagram's code never touches them.
+    function showExtra(tag, id, label) {
+      let el = document.getElementById(id);
+      if (!label) return void el?.remove();
+      if (!el) {
+        el = document.createElement(tag);
+        el.id = id;
+        document.documentElement.append(el);
+      }
+      if (el.textContent !== label) el.textContent = label;
+      return el;
     }
 
     // Below a single post, Instagram shows a grid of more posts. Hide those tiles.
@@ -262,7 +336,10 @@
       queued = false;
       keepStyles();
       checkAddress();
+      if (!document.documentElement) return; // the page is still empty
       cleanFeed();
+      showOnlyStories();
+      showButton();
       cleanSinglePost();
       lockReel();
     }
@@ -273,7 +350,6 @@
     }
 
     applyStyles();
-    scan();
     window.addEventListener('click', onClick, true);
     window.addEventListener('keydown', blockKeys, true);
     window.addEventListener('wheel', blockGesture, { capture: true, passive: false });
@@ -284,6 +360,7 @@
     new MutationObserver(queueScan).observe(document, { childList: true, subtree: true });
     // Instagram changes the address without loading a page, so keep an eye on it.
     setInterval(checkAddress, 300);
+    scan();
 
     return {
       update(changes) {

@@ -60,13 +60,14 @@ async function open(address, settings = {}, pages = PAGES) {
 const where = (page) => { const u = new URL(page.url()); return u.pathname + u.search; };
 const height = (page, sel) => page.$eval(sel, (el) => el.getBoundingClientRect().height);
 
-describe('rules', { concurrency: 4 }, () => {
+describe('rules', { concurrency: 6 }, () => {
 
 test('addresses are sent to the right place', async () => {
   await Promise.all([
     ['/', '/?variant=following'],
     ['/reels/', '/?variant=following'],
     ['/reels/audio/123456/', '/?variant=following'],
+    ['/?quietfeed=stories', '/?quietfeed=stories'],
     ['/explore/', '/explore/search/'],
     ['/explore/people/', '/?variant=following'],
     ['/explore/search/', '/explore/search/'],
@@ -181,6 +182,68 @@ test('a reel opened over a chat is locked, and the chat still scrolls', async ()
   await page.waitForTimeout(400);
   await swipe(page, 200, 400, 50);
   assert.equal(await onScreen(page), 'one');
+  await page.context().close();
+});
+
+// The normal home page: stories row, then posts and a loader in the same column.
+const HOME_WITH_STORIES = '<nav><a id="home" href="/">Home</a><a href="/direct/inbox/">Messages</a></nav><main><div><div id="column">'
+  + '<div id="tray"><ul><li><button id="circle" aria-label="Story by friend, not seen"><canvas width="60" height="60"></canvas></button></li></ul></div>'
+  + '<div id="feed">' + post('friend', '') + post('stranger', '<div role="button">Follow</div>') + '</div><div id="loader" style="height:50px">loading</div></div>'
+  + '<div id="side"><h4>Suggested for you</h4></div></div></main>';
+const FEED_WITHOUT_STORIES = NAV + '<main>' + post('friend', '') + '</main>';
+const homePages = { get '/'() { return this.stories ? HOME_WITH_STORIES : FEED_WITHOUT_STORIES; } };
+
+test('the Stories button opens a page with only the stories row', async () => {
+  const pages = Object.create(homePages);
+  const page = await open('/?variant=following', {}, pages);
+  assert.ok(await height(page, '#friend') > 0);
+  assert.equal(await page.innerText('#quietfeed-button'), 'Stories');
+  pages.stories = true;
+  await page.click('#quietfeed-button');
+  await page.waitForTimeout(700);
+  assert.equal(where(page), '/?quietfeed=stories');
+  assert.ok(await page.locator('#circle').isVisible());
+  for (const id of ['friend', 'stranger', 'loader', 'side']) assert.equal(await page.locator(`#${id}`).isVisible(), false, id);
+  // Opening and closing a story comes back here, even without our address.
+  await page.evaluate(() => history.pushState({}, '', '/stories/friend/1/'));
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#quietfeed-button').count(), 0);
+  await page.evaluate(() => history.pushState({}, '', '/'));
+  await page.waitForTimeout(600);
+  assert.equal(where(page), '/');
+  assert.ok(await page.locator('#circle').isVisible());
+  assert.equal(await page.locator('#stranger').isVisible(), false);
+  await page.click('#quietfeed-button');
+  await page.waitForTimeout(500);
+  assert.equal(where(page), '/?variant=following');
+  await page.context().close();
+});
+
+test('Home leaves the stories page', async () => {
+  const page = await open('/?quietfeed=stories', {}, { '/': HOME_WITH_STORIES });
+  await page.click('#home');
+  await page.waitForTimeout(500);
+  assert.equal(where(page), '/?variant=following');
+  await page.context().close();
+});
+
+test('stories that load after the posts still show, and a missing row says so', async () => {
+  const late = HOME_WITH_STORIES.replace(/<div id="tray">.*?<\/ul><\/div>/, '<div id="tray"></div>');
+  const page = await open('/?quietfeed=stories', {}, { '/': late });
+  assert.equal(await page.locator('#stranger').isVisible(), false);
+  await page.waitForTimeout(10000);
+  assert.match(await page.innerText('#quietfeed-empty'), /No stories/);
+  await page.$eval('#tray', (el) => { el.innerHTML = '<a id="circle" href="/stories/friend/"><canvas></canvas></a>'; });
+  await page.waitForTimeout(500);
+  assert.ok(await page.locator('#circle').isVisible());
+  assert.equal(await page.locator('#quietfeed-empty').count(), 0);
+  assert.equal(await page.locator('#loader').isVisible(), false);
+  await page.context().close();
+});
+
+test('no Stories button before logging in', async () => {
+  const page = await open('/?variant=following', {}, { '/': '<main>Log in</main>' });
+  assert.equal(await page.locator('#quietfeed-button').count(), 0);
   await page.context().close();
 });
 
