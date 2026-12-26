@@ -46,7 +46,7 @@ async function open(address, settings = {}, pages = PAGES, script = '') {
     if (route.request().isNavigationRequest()) page.loads.push(url.pathname + url.search);
     route.fulfill({
       contentType: 'text/html',
-      headers: { 'content-security-policy': "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'" },
+      headers: { 'content-security-policy': "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'" },
       body: `<!DOCTYPE html><meta name="viewport" content="width=device-width, initial-scale=1"><body>${pages[url.pathname] ?? NAV + '<main>other</main>'}</body>`,
     });
   });
@@ -363,19 +363,57 @@ test('only the posts you passed are marked over a longer scroll', async () => {
   await page.context().close();
 });
 
-test('after a run of seen posts there is a note, and tapping it brings them back', async () => {
-  const ids = manyIds(8);
-  const page = await open('/?variant=following', {}, { '/': seenFeed(['NEWPOST1', ...ids]) });
-  await saveSeen(page, ids);
+// Loads batches the hardest way for us: only when its loader comes into view, and
+// never again while the loader simply stays there.
+const batchedFeed = (batches) => `<main><div id="list"></div><div id="loader" style="height:60px">loading</div></main><script>
+  const batches = ${JSON.stringify(batches.map((ids) => seenFeed(ids).slice(6, -7)))};
+  new IntersectionObserver(([entry]) => {
+    if (entry.isIntersecting) setTimeout(() => list.insertAdjacentHTML('beforeend', batches.shift() ?? ''), 150);
+  }).observe(loader);
+</script>`;
+const shown = (page) => page.$$eval('article', (all) => all.filter((el) => el.offsetHeight === 700).map((el) => el.id));
+
+test('a refresh shows new posts, then goes on to older ones you have not seen', async () => {
+  const seen = manyIds(18);
+  const page = await open('/?variant=following', {}, { '/': batchedFeed([
+    ['NEWPOST1', ...seen.slice(0, 5)], seen.slice(5, 10), seen.slice(10, 15), [...seen.slice(15), 'OLDER001', 'OLDER002']]) });
+  await saveSeen(page, seen);
   await page.reload();
+  await page.waitForTimeout(9500);
+  assert.deepEqual(await shown(page), ['NEWPOST1']);
+  assert.equal(await page.locator('[data-quietfeed-end="done"]').count(), 0, 'not before you scroll there');
+  await swipe(page, 200, 700, 300);
+  await page.waitForTimeout(4500);
+  assert.deepEqual(await shown(page), ['NEWPOST1', 'OLDER001', 'OLDER002']);
+  const tops = await page.$$eval('#NEWPOST1, #OLDER001', (all) => all.map((el) => el.getBoundingClientRect().top));
+  assert.equal(tops[1] - tops[0], 700, 'no gap between them');
+  assert.equal(await page.locator('[data-quietfeed-end]').count(), 0);
+  await page.context().close();
+});
+
+test('a refresh with nothing new goes to older posts without scrolling', async () => {
+  const seen = manyIds(18);
+  const page = await open('/?variant=following', {}, { '/': batchedFeed([seen.slice(0, 6), seen.slice(6, 12), seen.slice(12), ['OLDER001']]) });
+  await saveSeen(page, seen);
+  await page.reload();
+  await page.waitForTimeout(5000);
+  assert.deepEqual(await shown(page), ['OLDER001']);
+  assert.ok(await page.$eval('#OLDER001', (el) => el.getBoundingClientRect().top) < 50);
+  await page.context().close();
+});
+
+test('when nothing is left there is a note, and tapping it brings seen posts back', async () => {
+  const seen = manyIds(6);
+  const page = await open('/?variant=following', {}, { '/': batchedFeed([seen.slice(0, 3), seen.slice(3)]) });
+  await saveSeen(page, seen);
+  await page.reload();
+  await page.waitForTimeout(3000);
+  assert.equal(await page.locator('[data-quietfeed-end="done"]').count(), 0, 'still looking');
+  await page.waitForTimeout(8500);
+  const note = await page.locator('[data-quietfeed-end="done"]').boundingBox();
+  await page.touchscreen.tap(200, note.y + 75);
   await page.waitForTimeout(500);
-  assert.equal(await height(page, '#NEWPOST1'), 700);
-  assert.equal(await page.$$eval('article', (all) => all.filter((el) => el.offsetHeight > 0).length), 2);
-  await page.evaluate(() => window.scrollTo(0, 500));
-  const note = await page.locator('[data-quietfeed-end]').boundingBox();
-  await page.touchscreen.tap(200, note.y + 110);
-  await page.waitForTimeout(400);
-  assert.equal(await page.$$eval('article', (all) => all.filter((el) => el.offsetHeight === 700).length), 9);
+  assert.deepEqual(await shown(page), seen);
   await page.context().close();
 });
 

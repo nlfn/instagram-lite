@@ -90,11 +90,14 @@
           margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important;
         }
         [data-quietfeed-gone] { display: none !important; }
-        [data-quietfeed-end] { visibility: hidden !important; height: 200vh !important; overflow: hidden !important; position: relative !important; }
+        [data-quietfeed-end] { visibility: hidden !important; height: 160px !important; min-height: 0 !important; overflow: hidden !important; position: relative !important; }
+        [data-quietfeed-end="nudge"] { height: 250vh !important; }
+        [data-quietfeed-end="done"] { height: 60vh !important; }
         [data-quietfeed-end]::before {
-          content: "You're all caught up. Keep scrolling for older posts, or tap here to show the ones you've seen."; visibility: visible;
-          position: absolute; top: 96px; left: 24px; right: 24px; text-align: center; font: 16px/1.5 system-ui, sans-serif;
+          content: "Looking for posts you haven't seen"; visibility: visible;
+          position: absolute; top: 64px; left: 24px; right: 24px; text-align: center; font: 16px/1.5 system-ui, sans-serif;
         }
+        [data-quietfeed-end="done"]::before { content: "You're all caught up. Tap here to show posts you've already seen."; }
         [data-quietfeed-ad] body { visibility: hidden !important; }
         [data-quietfeed-ad] { background: #000 !important; }
         html[data-quietfeed-stories] { overflow: hidden !important; }
@@ -194,11 +197,6 @@
       try { localStorage.setItem(seenKey, JSON.stringify(all)); } catch { /* storage full or blocked */ }
     }
 
-    // After this many seen posts in a row, a "caught up" note takes some space, so
-    // that Instagram does not race through your whole history to fill the screen.
-    const RUN = 6;
-    const ends = new Set();
-
     // Checking a post is slow work on a phone, so each is checked again only after
     // something inside it changed.
     const checked = new WeakMap(); // article: { id, unwanted }
@@ -221,23 +219,53 @@
 
     function cleanFeed() {
       if (location.pathname !== '/' || onStoriesRow()) return;
-      let run = 0;
-      for (const article of document.querySelectorAll('article')) {
+      const articles = [...document.querySelectorAll('article')];
+      const last = articles.at(-1);
+      if (articles.length && last !== newestPost) {
+        newestPost = last;
+        lastArrival = Date.now();
+      }
+      for (const article of articles) {
         let known = checked.get(article);
         if (known?.address !== location.search) known = check(article);
         const { id, unwanted } = known;
         const seen = settings.hideSeenPosts && !showSeen && !!id && seenBefore.has(id);
-        if (seen) run += 1;
-        else if (!unwanted) run = 0;
-        if (seen && run === RUN) {
-          ends.add(id);
-          run = 0;
-        }
-        const end = seen && ends.has(id);
-        article.toggleAttribute('data-quietfeed-end', end);
-        article.toggleAttribute('data-quietfeed-hidden', !end && (unwanted || seen));
+        const isEnd = seen && article === last && feedEnd;
+        if (isEnd) article.setAttribute('data-quietfeed-end', feedEnd);
+        else article.removeAttribute('data-quietfeed-end');
+        article.toggleAttribute('data-quietfeed-hidden', !isEnd && (unwanted || seen));
       }
     }
+
+    // When you reach the end of what is loaded and it finishes with seen posts, wait
+    // for Instagram to load older ones. Hidden posts take no space, so Instagram may
+    // not notice that it should load more: nudge it by moving the end of the page.
+    const GIVE_UP_AFTER = 8000;
+    let newestPost = null;
+    let lastArrival = 0;
+    let feedEnd = ''; // '', 'looking', 'nudge' or 'done'
+    let endReached = 0; // when the end of the page came into view
+
+    function findUnseen() {
+      if (location.pathname !== '/' || onStoriesRow() || document.visibilityState !== 'visible') return;
+      const articles = [...document.querySelectorAll('article')];
+      const lastShown = articles.findLast((el) => !el.matches('[data-quietfeed-hidden], [data-quietfeed-end]'));
+      const last = articles.at(-1);
+      const nearEnd = !lastShown || lastShown.getBoundingClientRect().bottom < window.innerHeight * 1.5;
+      const page = document.scrollingElement;
+      // Instagram loads more only once its loader, below the last post, is on screen.
+      const atEnd = last && (last.getBoundingClientRect().bottom + 60 < window.innerHeight
+        || page.scrollTop + window.innerHeight > page.scrollHeight - 10);
+      if (feedEnd !== 'nudge') endReached = atEnd ? endReached || Date.now() : 0;
+      const waited = endReached ? Date.now() - Math.max(lastArrival, endReached) : 0;
+      const before = feedEnd;
+      if (!last || last === lastShown || !nearEnd || !seenBefore.has(checked.get(last)?.id)) feedEnd = '';
+      else if (waited > GIVE_UP_AFTER) feedEnd = 'done';
+      else feedEnd = before === 'looking' && endReached ? 'nudge' : 'looking';
+      if (feedEnd !== before) cleanFeed();
+      if (feedEnd === 'nudge') window.dispatchEvent(new Event('scroll'));
+    }
+
 
     // "Suggested for you" boxes that are not posts.
     let outsideChanged = true;
@@ -493,7 +521,7 @@
     }
 
     function onClick(event) {
-      if (event.target.closest?.('[data-quietfeed-end]')) {
+      if (event.target.closest?.('[data-quietfeed-end="done"]')) {
         showSeen = true;
         cleanFeed();
         return;
@@ -573,6 +601,7 @@
     setInterval(checkAddress, 300);
     setInterval(skipStoryAd, 400);
     setInterval(watchPosts, LOOK_EVERY);
+    setInterval(findUnseen, 350);
     scan();
 
     return {
