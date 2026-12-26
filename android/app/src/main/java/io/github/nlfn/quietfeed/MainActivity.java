@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
     // Setting names used by rules/filter.js, with the wording shown to people.
     private static final String[] OPTION_KEYS = {
         "followingFeed", "showStories", "hideSeenStories", "skipStoryAds",
-        "hideSeenPosts", "hideSuggested", "hideFeedReels", "blockReels", "blockExplore"};
+        "hideSeenPosts", "hideSuggested", "showFeedReels", "blockReels", "blockExplore"};
     private static final String[] OPTION_LABELS = {
         "Always open the Following feed",
         "Show stories above the Following feed",
@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
         "Skip ads between stories",
         "Hide posts I've scrolled past",
         "Hide ads and suggestions",
-        "Hide reels in the feed, even from people I follow",
+        "Show reels from people I follow in the feed",
         "Block the Reels tab and reel scrolling",
         "Block Explore"};
 

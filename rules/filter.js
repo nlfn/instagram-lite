@@ -10,7 +10,7 @@
   const DEFAULTS = {
     followingFeed: true, // always open the Following feed instead of the mixed home feed
     hideSuggested: true, // hide ads and "Suggested for you" if any still appear
-    hideFeedReels: true, // hide reels in the feed, even from people you follow
+    showFeedReels: true, // keep reels from people you follow in the feed
     blockReels: true, // no Reels tab, and a reel you open cannot be scrolled to another
     blockExplore: true, // no Explore grid (searching for people still works)
     hideSeenPosts: true, // after a refresh, leave out posts you already scrolled past
@@ -201,7 +201,7 @@
     // something inside it changed.
     const checked = new WeakMap(); // article: { id, unwanted }
     function check(article) {
-      let hide = settings.hideFeedReels && !!article.querySelector('a[href*="/reel/"]');
+      let hide = !settings.showFeedReels && !!article.querySelector('a[href*="/reel/"]');
       if (!hide && settings.hideSuggested) {
         // Only look at the header, above the picture, so captions never match.
         const media = article.querySelector('video, ul img, img[srcset], img[style*="object-fit"]');
@@ -449,6 +449,8 @@
 
     function findReelList() {
       for (const video of document.querySelectorAll('video')) {
+        // A video in a feed post is not in a reel list.
+        if (location.pathname === '/' && video.closest('article')) continue;
         if (video.getBoundingClientRect().height < window.innerHeight * 0.4) continue;
         for (let el = video.parentElement; el; el = el.parentElement) {
           const style = getComputedStyle(el);
@@ -480,8 +482,6 @@
         lock = null;
       }
       if (lock || !settings.blockReels) return;
-      // Videos in the feed itself are not in a reel list.
-      if (location.pathname === '/' && !document.querySelector('[role="dialog"]')) return;
       const list = findReelList();
       if (!list) return;
       const distance = (s) => Math.abs(s.getBoundingClientRect().top - topOf(list));

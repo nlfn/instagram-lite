@@ -8,9 +8,9 @@ It is a personal project and is not connected to Instagram or Meta.
 - Opens your Following feed instead of the mixed home feed.
 - Shows new stories from people you follow at the top of the feed, and skips the ads between them.
 - After a refresh, leaves out stories you watched and posts you scrolled past. The list of posts stays on your phone.
-- Hides ads, "Suggested for you" posts, and reels in the feed.
+- Hides ads and "Suggested for you" posts.
 - Removes the Reels tab and the Explore grid. Searching for people still works.
-- Plays a reel that someone sends you or that you open from a link, and stops you scrolling to the next one.
+- Plays a reel from your feed, a message or a link, and stops you scrolling to the next one.
 
 You log in on Instagram's own page inside the app. The app has no server, and never reads your password or messages.
 

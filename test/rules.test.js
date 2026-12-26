@@ -86,14 +86,37 @@ test('addresses are sent to the right place', async () => {
 
 test('the feed keeps friends and hides the rest', async () => {
   const page = await open('/?variant=following');
-  for (const id of ['friend', 'talker', 'stranger']) assert.ok(await height(page, `#${id}`) > 0, id);
-  for (const id of ['suggested', 'advert', 'friendreel', 'people', 'reels']) assert.equal(await height(page, `#${id}`), 0, id);
+  for (const id of ['friend', 'talker', 'stranger', 'friendreel']) assert.ok(await height(page, `#${id}`) > 0, id);
+  for (const id of ['suggested', 'advert', 'people', 'reels']) assert.equal(await height(page, `#${id}`), 0, id);
   await page.context().close();
 });
 
-test('reels from friends can be switched on', async () => {
-  const page = await open('/?variant=following', { hideFeedReels: false });
-  assert.ok(await height(page, '#friendreel') > 0);
+test('reels from friends can be switched off', async () => {
+  const page = await open('/?variant=following', { showFeedReels: false });
+  assert.equal(await height(page, '#friendreel'), 0);
+  await page.context().close();
+});
+
+test('a reel opened from the feed cannot be scrolled to another', async () => {
+  const suggested = post('sugreel', '<span>Suggested for you</span>', '<a href="/x/reel/ZZZZZ99999/"><video></video></a>');
+  const page = await open('/?variant=following', {}, { '/': PAGES['/'] + suggested });
+  assert.equal(await height(page, '#sugreel'), 0);
+  // Instagram may change the address, or only cover the feed. Try both.
+  for (const address of ['/reel/ABCDE12345/', '/?variant=following']) {
+    await page.evaluate(([html, to]) => {
+      history.pushState({}, '', to);
+      const cover = document.createElement('div');
+      cover.id = 'cover';
+      cover.style.cssText = 'position:fixed;inset:0;background:#000';
+      cover.innerHTML = html;
+      document.body.append(cover);
+    }, [REEL_LIST, address]);
+    await page.waitForTimeout(600);
+    await swipe(page, 200, 400, 50);
+    assert.equal(await onScreen(page), 'one', address);
+    await page.evaluate(() => document.querySelector('#cover').remove());
+    await page.waitForTimeout(400);
+  }
   await page.context().close();
 });
 
