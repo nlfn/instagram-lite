@@ -92,7 +92,7 @@
         [data-quietfeed-gone] { display: none !important; }
         [data-quietfeed-end] { visibility: hidden !important; height: 200vh !important; overflow: hidden !important; position: relative !important; }
         [data-quietfeed-end]::before {
-          content: "You're all caught up. Keep scrolling for older posts."; visibility: visible;
+          content: "You're all caught up. Keep scrolling for older posts, or tap here to show the ones you've seen."; visibility: visible;
           position: absolute; top: 96px; left: 24px; right: 24px; text-align: center; font: 16px/1.5 system-ui, sans-serif;
         }
         [data-quietfeed-ad] body { visibility: hidden !important; }
@@ -147,22 +147,38 @@
       return link && /\/(?:p|reel)\/([\w-]+)/.exec(link.getAttribute('href'))?.[1];
     }
 
-    // Posts you scrolled past, newest last, kept on this phone only. What was seen
-    // before this page loaded is hidden. Posts you pass now stay until you refresh.
-    const seenKey = 'quietfeed.seenPosts';
+    // Posts you have seen, newest last, kept on this phone only. A post counts once
+    // it filled a good part of the screen for a moment and you then scrolled past
+    // it yourself. Posts that move while the page loads must never count.
+    // What was seen before this page loaded is hidden. The rest stays until you refresh.
+    const seenKey = 'quietfeed.seen.v2';
+    try { localStorage.removeItem('quietfeed.seenPosts'); } catch { /* the first version's list, which had mistakes */ }
     const readSeen = () => { try { return JSON.parse(localStorage.getItem(seenKey)) || []; } catch { return []; } };
     const seenBefore = new Set(readSeen());
     const seenNow = new Set();
+    const lookedAt = new Map(); // post id: how many checks found it in view
+    const LOOKS = 3;
+    const LOOK_EVERY = 250; // milliseconds
+    let scrolledByHand = false;
+    let showSeen = false; // set by tapping the "caught up" note
 
-    function rememberPosts() {
+    function watchPosts() {
       if (location.pathname !== '/' || settings.storiesView || !settings.hideSeenPosts) return;
+      if (document.visibilityState !== 'visible') return;
+      const scrolled = scrolledByHand && window.scrollY > 0;
+      const screen = window.innerHeight;
       let added = false;
       for (const article of document.querySelectorAll('article:not([data-quietfeed-hidden], [data-quietfeed-end])')) {
         const box = article.getBoundingClientRect();
-        const id = box.height > 50 && box.bottom < window.innerHeight * 0.6 && postId(article);
-        if (!id || seenNow.has(id) || seenBefore.has(id)) continue;
-        seenNow.add(id);
-        added = true;
+        if (box.height < 50 || box.top > screen) continue;
+        const id = postId(article);
+        if (!id || seenNow.has(id)) continue;
+        const showing = Math.min(box.bottom, screen) - Math.max(box.top, 0);
+        if (showing >= Math.min(box.height, screen) * 0.5) lookedAt.set(id, (lookedAt.get(id) ?? 0) + 1);
+        if (scrolled && box.bottom < screen * 0.4 && lookedAt.get(id) >= LOOKS) {
+          seenNow.add(id);
+          added = true;
+        }
       }
       if (!added) return;
       const all = [...new Set([...readSeen(), ...seenNow])].slice(-2000);
@@ -171,41 +187,56 @@
 
     // After this many seen posts in a row, a "caught up" note takes some space, so
     // that Instagram does not race through your whole history to fill the screen.
-    const RUN = 12;
+    const RUN = 6;
     const ends = new Set();
-    let run = 0;
+
+    // Checking a post is slow work on a phone, so each is checked again only after
+    // something inside it changed.
+    const checked = new WeakMap(); // article: { id, unwanted }
+    function check(article) {
+      let hide = settings.hideFeedReels && !!article.querySelector('a[href*="/reel/"]');
+      if (!hide && settings.hideSuggested) {
+        // Only look at the header, above the picture, so captions never match.
+        const media = article.querySelector('video, ul img, img[srcset], img[style*="object-fit"]');
+        const labels = [...SUGGESTED_LABELS, ...AD_LABELS];
+        // "Follow" means you do not follow them. The Following feed is already
+        // limited to people you follow, and there it can just be a co-author.
+        if (!isFollowing(location.search)) labels.push(...FOLLOW_LABELS);
+        hide = labelled(article, labels).some(
+          (el) => !media || el.compareDocumentPosition(media) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }
+      const result = { id: postId(article), unwanted: hide, address: location.search };
+      checked.set(article, result);
+      return result;
+    }
 
     function cleanFeed() {
       if (location.pathname !== '/' || onStoriesRow()) return;
-      run = 0;
+      let run = 0;
       for (const article of document.querySelectorAll('article')) {
-        const id = postId(article);
-        const seen = settings.hideSeenPosts && !!id && seenBefore.has(id);
-        let hide = settings.hideFeedReels && !!article.querySelector('a[href*="/reel/"]');
-        if (!hide && settings.hideSuggested) {
-          // Only look at the header, above the picture, so captions never match.
-          const media = article.querySelector('video, ul img, img[srcset], img[style*="object-fit"]');
-          const labels = [...SUGGESTED_LABELS, ...AD_LABELS];
-          // "Follow" means you do not follow them. The Following feed is already
-          // limited to people you follow, and there it can just be a co-author.
-          if (!isFollowing(location.search)) labels.push(...FOLLOW_LABELS);
-          hide = labelled(article, labels).some(
-            (el) => !media || el.compareDocumentPosition(media) & Node.DOCUMENT_POSITION_FOLLOWING);
-        }
+        let known = checked.get(article);
+        if (known?.address !== location.search) known = check(article);
+        const { id, unwanted } = known;
+        const seen = settings.hideSeenPosts && !showSeen && !!id && seenBefore.has(id);
         if (seen) run += 1;
-        else if (!hide) run = 0;
+        else if (!unwanted) run = 0;
         if (seen && run === RUN) {
           ends.add(id);
           run = 0;
         }
         const end = seen && ends.has(id);
         article.toggleAttribute('data-quietfeed-end', end);
-        article.toggleAttribute('data-quietfeed-hidden', !end && (hide || seen));
+        article.toggleAttribute('data-quietfeed-hidden', !end && (unwanted || seen));
       }
-      if (settings.hideSuggested) {
-        for (const label of labelled(document, SUGGESTED_LABELS)) {
-          if (!label.closest('article, [data-quietfeed-gone]')) suggestionBlock(label)?.setAttribute('data-quietfeed-gone', '');
-        }
+    }
+
+    // "Suggested for you" boxes that are not posts.
+    let outsideChanged = true;
+    function cleanSuggestions() {
+      if (!outsideChanged || !settings.hideSuggested || location.pathname !== '/' || onStoriesRow()) return;
+      outsideChanged = false;
+      for (const label of labelled(document, SUGGESTED_LABELS)) {
+        if (!label.closest('article, [data-quietfeed-gone]')) suggestionBlock(label)?.setAttribute('data-quietfeed-gone', '');
       }
     }
 
@@ -412,6 +443,8 @@
         lock = null;
       }
       if (lock || !settings.blockReels) return;
+      // Videos in the feed itself are not in a reel list.
+      if (location.pathname === '/' && !document.querySelector('[role="dialog"]')) return;
       const list = findReelList();
       if (!list) return;
       const distance = (s) => Math.abs(s.getBoundingClientRect().top - topOf(list));
@@ -451,6 +484,11 @@
     }
 
     function onClick(event) {
+      if (event.target.closest?.('[data-quietfeed-end]')) {
+        showSeen = true;
+        cleanFeed();
+        return;
+      }
       const link = event.target.closest?.('a[href]');
       if (!link) return;
       chosenAt = Date.now();
@@ -468,20 +506,21 @@
     // -- Wiring --
     function scan() {
       queued = false;
+      const nearTop = window.scrollY < window.innerHeight;
       keepStyles();
       checkAddress();
       if (!document.documentElement) return; // the page is still empty
-      rememberPosts();
       cleanFeed();
+      cleanSuggestions();
       showOnlyStories();
-      makeGap();
+      if (nearTop || location.pathname !== '/') makeGap();
       cleanSinglePost();
       lockReel();
     }
     function queueScan() {
       if (queued) return;
       queued = true;
-      setTimeout(scan, 100);
+      setTimeout(scan, 200);
     }
 
     applyStyles();
@@ -489,14 +528,42 @@
     window.addEventListener('keydown', blockKeys, true);
     window.addEventListener('wheel', blockGesture, { capture: true, passive: false });
     window.addEventListener('touchmove', blockGesture, { capture: true, passive: false });
-    window.addEventListener('scroll', () => { holdReel(); queueScan(); }, true);
+    window.addEventListener('scroll', () => {
+      holdReel();
+      if (gap && window.scrollY < window.innerHeight) queueScan(); // the stories row is in view
+    }, true);
     window.addEventListener('resize', queueScan);
     window.addEventListener('resize', holdReel);
     window.addEventListener('popstate', () => { chosenAt = Date.now(); queueScan(); });
-    new MutationObserver(queueScan).observe(document, { childList: true, subtree: true });
+    for (const type of ['touchmove', 'wheel']) {
+      window.addEventListener(type, () => { scrolledByHand = true; }, { capture: true, passive: true });
+    }
+    new MutationObserver((changes) => {
+      // Clean new posts right away, before they are drawn, so nothing flashes up.
+      let postsChanged = false;
+      const touched = new Set();
+      for (const change of changes) {
+        const article = change.target.nodeType === 1 && change.target.closest('article');
+        if (article) {
+          touched.add(article);
+        } else {
+          outsideChanged = true;
+          postsChanged ||= [...change.addedNodes].some((node) => node.nodeType === 1
+            && (node.matches('article') || node.querySelector('article')));
+        }
+      }
+      for (const article of touched) {
+        const before = checked.get(article);
+        const now = check(article);
+        postsChanged ||= before?.id !== now.id || before.unwanted !== now.unwanted;
+      }
+      if (postsChanged) cleanFeed();
+      queueScan();
+    }).observe(document, { childList: true, subtree: true });
     // Instagram changes the address without loading a page, so keep an eye on it.
     setInterval(checkAddress, 300);
     setInterval(skipStoryAd, 400);
+    setInterval(watchPosts, LOOK_EVERY);
     scan();
 
     return {
@@ -513,6 +580,8 @@
           el.removeAttribute('data-quietfeed-gone');
           el.removeAttribute('data-quietfeed-end');
         });
+        document.querySelectorAll('article').forEach((article) => checked.delete(article));
+        outsideChanged = true;
         applyStyles();
         lastHref = '';
         scan();

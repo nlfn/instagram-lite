@@ -301,30 +301,64 @@ test('an ad that cannot be skipped is shown rather than a black screen', async (
   await page.context().close();
 });
 
-test('posts you scrolled past are gone after a refresh, and a caught-up note follows', async () => {
-  const feed = (ids) => '<main>' + ids.map((id) => `<article id="${id}" style="height:700px"><a href="/friend/p/${id}/">1h</a></article>`).join('') + '</main>';
-  const ids = Array.from({ length: 16 }, (_, i) => `POSTID${10 + i}`);
-  const pages = { '/': feed(ids) };
-  const page = await open('/?variant=following', {}, pages);
-  assert.ok(await height(page, `#${ids[0]}`) > 0);
-  await page.evaluate(() => window.scrollTo(0, 1500));
-  await page.waitForTimeout(400);
+const seenFeed = (ids, height = 700) => '<main>' + ids.map((id) =>
+  `<article id="${id}" style="height:${height}px"><a href="/friend/p/${id}/">1h</a></article>`).join('') + '</main>';
+const manyIds = (count) => Array.from({ length: count }, (_, i) => `POSTID${10 + i}`);
+const saveSeen = (page, ids) => page.evaluate((all) => localStorage.setItem('quietfeed.seen.v2', JSON.stringify(all)), ids);
+
+test('posts are not marked as seen just because the page loaded', async () => {
+  // Before pictures load, posts are short, so several fit on the first screen.
+  const page = await open('/?variant=following', {}, { '/': seenFeed(manyIds(8), 120) });
+  await page.waitForTimeout(1500);
+  for (let i = 0; i < 2; i++) {
+    await page.reload();
+    await page.waitForTimeout(1500);
+  }
+  assert.equal(await page.$$eval('article', (all) => all.filter((el) => el.offsetHeight > 0).length), 8);
+  await page.context().close();
+});
+
+test('posts you looked at and scrolled past are gone after a refresh, not before', async () => {
+  const ids = manyIds(6);
+  const page = await open('/?variant=following', {}, { '/': seenFeed(ids) });
+  await page.waitForTimeout(800);
+  await swipe(page, 200, 750, 50);
+  await page.waitForTimeout(800);
+  assert.ok(await page.evaluate(() => window.scrollY) > 400);
   assert.ok(await height(page, `#${ids[0]}`) > 0, 'still there until you refresh');
   await page.reload();
   await page.waitForTimeout(500);
   assert.equal(await height(page, `#${ids[0]}`), 0);
-  assert.equal(await height(page, `#${ids[1]}`), 0);
-  assert.ok(await height(page, `#${ids[3]}`) > 0);
-  for (let y = 700; y < 12000; y += 600) {
-    await page.evaluate((to) => window.scrollTo(0, to), y);
-    await page.waitForTimeout(130);
-  }
-  pages['/'] = feed(['NEWPOST1', ...ids]);
+  assert.ok(await height(page, `#${ids[2]}`) > 0, 'not reached yet');
+  await page.context().close();
+});
+
+test('after a run of seen posts there is a note, and tapping it brings them back', async () => {
+  const ids = manyIds(8);
+  const page = await open('/?variant=following', {}, { '/': seenFeed(['NEWPOST1', ...ids]) });
+  await saveSeen(page, ids);
   await page.reload();
   await page.waitForTimeout(500);
   assert.equal(await height(page, '#NEWPOST1'), 700);
-  assert.equal(await page.locator('[data-quietfeed-end]').count(), 1);
-  assert.equal(await page.$$eval('article', (all) => all.filter((a) => a.offsetHeight > 0).length), 3); // new, note, last one never passed
+  assert.equal(await page.$$eval('article', (all) => all.filter((el) => el.offsetHeight > 0).length), 2);
+  await page.evaluate(() => window.scrollTo(0, 500));
+  const note = await page.locator('[data-quietfeed-end]').boundingBox();
+  await page.touchscreen.tap(200, note.y + 110);
+  await page.waitForTimeout(400);
+  assert.equal(await page.$$eval('article', (all) => all.filter((el) => el.offsetHeight === 700).length), 9);
+  await page.context().close();
+});
+
+test('seen posts never flash up when more posts load', async () => {
+  const ids = manyIds(4);
+  const page = await open('/?variant=following', {}, { '/': '<main><p>loading</p></main>' });
+  await saveSeen(page, ids);
+  await page.reload();
+  const heights = await page.evaluate((html) => new Promise((done) => {
+    document.querySelector('main').innerHTML = html;
+    requestAnimationFrame(() => done([...document.querySelectorAll('article')].map((el) => el.offsetHeight)));
+  }), seenFeed(ids));
+  assert.deepEqual(heights, [0, 0, 0, 0]);
   await page.context().close();
 });
 
