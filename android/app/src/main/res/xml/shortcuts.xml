@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="settings"
+        android:icon="@mipmap/icon"
+        android:shortcutShortLabel="@string/settings">
+        <intent
+            android:action="io.github.nlfn.quietfeed.SETTINGS"
+            android:targetPackage="io.github.nlfn.quietfeed"
+            android:targetClass="io.github.nlfn.quietfeed.MainActivity" />
+    </shortcut>
+</shortcuts>

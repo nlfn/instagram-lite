@@ -1,0 +1,303 @@
+/*
+ * Quiet Feed: the rules the Android app loads into Instagram's pages. They only
+ * hide, redirect and lock things on the page you already have open. They make
+ * no network requests and never read your password, cookies or messages.
+ */
+(function (root) {
+  'use strict';
+
+  const DEFAULTS = {
+    followingFeed: true, // always open the Following feed instead of the mixed home feed
+    hideSuggested: true, // hide ads and "Suggested for you" if any still appear
+    hideFeedReels: true, // hide reels in the feed, even from people you follow
+    blockReels: true, // no Reels tab, and a reel you open cannot be scrolled to another
+    blockExplore: true, // no Explore grid (searching for people still works)
+  };
+
+  const FOLLOWING_URL = '/?variant=following';
+  const SEARCH_URL = '/explore/search/';
+
+  // Exact labels, compared in lower case. Add your own wording here if your
+  // Instagram is not in English.
+  const SUGGESTED_LABELS = ['suggested for you', 'suggested posts', 'suggested reels'];
+  const AD_LABELS = ['sponsored', 'ad'];
+  const FOLLOW_LABELS = ['follow'];
+
+  // ---- Address rules (no page access, so they are easy to test) ----
+
+  function isFollowing(search) {
+    return new URLSearchParams(search).get('variant') === 'following';
+  }
+
+  // The id of the single reel an address points at, or null.
+  // Matches /reel/ID/, /reels/ID/ and /username/reel/ID/, but not /reels/audio/123/.
+  function reelId(path) {
+    const m = /^\/(?:[\w.]+\/)?reels?\/([\w-]{5,})(?:\/|$)/.exec(path);
+    return m && m[1] !== 'audio' ? m[1] : null;
+  }
+
+  // Where an address should go instead, or null to leave it alone.
+  function redirectFor(path, search, settings) {
+    const home = settings.followingFeed ? FOLLOWING_URL : '/';
+    if (path === '/' && settings.followingFeed && !isFollowing(search)) return FOLLOWING_URL;
+    if (settings.blockReels && /^\/reels(\/|$)/.test(path) && !reelId(path)) return home;
+    if (settings.blockExplore) {
+      // The search box lives under Explore, so go to it and skip the grid.
+      if (/^\/explore\/?$/.test(path)) return SEARCH_URL;
+      if (/^\/explore\/people(\/|$)/.test(path)) return home;
+    }
+    return null;
+  }
+
+  // ---- Page rules ----
+
+  function start(initialSettings) {
+    let settings = { ...DEFAULTS, ...initialSettings };
+    const store = {
+      get(key) { try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; } },
+      set(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch { /* storage blocked */ } },
+    };
+
+    // If Instagram keeps undoing a redirect, give up for a minute rather than
+    // reloading forever. The page rules below still filter whatever is shown.
+    function go(target) {
+      const now = Date.now();
+      const recent = (store.get('quietfeed.redirects') || []).filter((r) => now - r.at < 60000);
+      if (recent.filter((r) => r.to === target).length >= 4) return false;
+      recent.push({ to: target, at: now });
+      store.set('quietfeed.redirects', recent);
+      location.replace(target);
+      return true;
+    }
+
+    // -- Style sheet --
+    const sheet = new CSSStyleSheet();
+    function applyStyles() {
+      let css = `
+        [data-quietfeed-hidden] {
+          visibility: hidden !important; height: 0 !important; min-height: 0 !important;
+          margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important;
+        }
+        [data-quietfeed-gone] { display: none !important; }
+        [data-quietfeed-locked] { overflow-y: hidden !important; overscroll-behavior: contain !important; }
+      `;
+      if (settings.blockReels) css += 'a[href="/reels/"], a[href="/reels"] { display: none !important; }';
+      sheet.replaceSync(css);
+    }
+    function keepStyles() {
+      if (!document.adoptedStyleSheets.includes(sheet)) {
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      }
+    }
+
+    // -- Address watching --
+    let queued = false; // a page scan is already on its way
+    let lastHref = '';
+    let openReel = null; // the reel this page was opened for
+    let chosenAt = 0; // when the person last clicked a link or went back or forward
+
+    function checkAddress() {
+      if (location.href === lastHref) return;
+      lastHref = location.href;
+      queueScan();
+      const target = redirectFor(location.pathname, location.search, settings);
+      if (target && go(target)) return;
+
+      const id = reelId(location.pathname);
+      const drifted = settings.blockReels && openReel && id && id !== openReel;
+      if (drifted && Date.now() - chosenAt > 1500 && go(`/reel/${openReel}/`)) return;
+      openReel = id;
+    }
+
+    // -- Feed clean-up --
+    const text = (el) => (el.textContent || '').trim().toLowerCase();
+
+    // Small elements whose whole text is one of the labels.
+    function labelled(scope, labels) {
+      return [...scope.querySelectorAll('span, h2, h3, h4, div[role="button"], button, a')]
+        .filter((el) => el.childElementCount <= 1 && labels.includes(text(el)));
+    }
+
+    function cleanFeed() {
+      if (location.pathname !== '/') return;
+      for (const article of document.querySelectorAll('article')) {
+        let hide = settings.hideFeedReels && !!article.querySelector('a[href*="/reel/"]');
+        if (!hide && settings.hideSuggested) {
+          // Only look at the header, above the picture, so captions never match.
+          const media = article.querySelector('video, ul img, img[srcset], img[style*="object-fit"]');
+          const labels = [...SUGGESTED_LABELS, ...AD_LABELS];
+          // "Follow" means you do not follow them. The Following feed is already
+          // limited to people you follow, and there it can just be a co-author.
+          if (!isFollowing(location.search)) labels.push(...FOLLOW_LABELS);
+          hide = labelled(article, labels).some(
+            (el) => !media || el.compareDocumentPosition(media) & Node.DOCUMENT_POSITION_FOLLOWING);
+        }
+        article.toggleAttribute('data-quietfeed-hidden', hide);
+      }
+      if (settings.hideSuggested) {
+        for (const label of labelled(document, SUGGESTED_LABELS)) {
+          if (!label.closest('article, [data-quietfeed-gone]')) suggestionBlock(label)?.setAttribute('data-quietfeed-gone', '');
+        }
+      }
+    }
+
+    // The largest box around a "Suggested for you" heading that holds nothing
+    // you want to keep.
+    function suggestionBlock(label) {
+      const keep = 'article, nav, main, input, textarea, a[href="/"], a[href^="/direct/"], a[href^="/stories/"]';
+      let box = label;
+      while (box.parentElement && box.parentElement !== document.body
+        && !box.parentElement.matches(keep) && !box.parentElement.querySelector(keep)) {
+        box = box.parentElement;
+      }
+      return box;
+    }
+
+    // Below a single post, Instagram shows a grid of more posts. Hide those tiles.
+    function cleanSinglePost() {
+      const here = /^\/(?:[\w.]+\/)?(?:p|reels?)\/([\w-]+)/.exec(location.pathname);
+      if (!here) return;
+      // When a post opens over a profile, the tiles behind it belong to the profile.
+      if (document.querySelector('[role="dialog"]')) return;
+      for (const link of document.querySelectorAll('a[href*="/p/"], a[href*="/reel/"]')) {
+        const other = /\/(?:p|reel)\/([\w-]+)/.exec(link.getAttribute('href'));
+        const isTile = other && other[1] !== here[1] && link.querySelector('img');
+        link.toggleAttribute('data-quietfeed-gone', !!isTile);
+      }
+    }
+
+    // -- Reel lock --
+    // A reel opened from a message appears in a full-height list that snaps from
+    // one reel to the next. Find that list and pin it to the reel that was opened.
+    let lock = null; // { list, item }
+
+    function findReelList() {
+      for (const video of document.querySelectorAll('video')) {
+        if (video.getBoundingClientRect().height < window.innerHeight * 0.4) continue;
+        for (let el = video.parentElement; el; el = el.parentElement) {
+          const style = getComputedStyle(el);
+          const scrolls = /auto|scroll/.test(style.overflowY) || el === lock?.list;
+          const snaps = /\by\b|block|both/.test(style.scrollSnapType);
+          if ((scrolls || el === document.scrollingElement) && (snaps || (scrolls && isPaged(el)))) return el;
+        }
+      }
+      return null;
+    }
+
+    function slides(list) {
+      let box = list;
+      while (box.childElementCount === 1) box = box.firstElementChild;
+      return [...box.children];
+    }
+
+    // True when the list is made of at least two screen-high slides.
+    function isPaged(list) {
+      const tall = slides(list).filter((s) => s.getBoundingClientRect().height > list.clientHeight * 0.7);
+      return tall.length >= 2 && tall.some((s) => s.querySelector('video'));
+    }
+
+    const topOf = (list) => (list === document.scrollingElement ? 0 : list.getBoundingClientRect().top);
+
+    function lockReel() {
+      if (lock && (!lock.list.isConnected || !settings.blockReels)) {
+        lock.list.removeAttribute('data-quietfeed-locked');
+        lock = null;
+      }
+      if (lock || !settings.blockReels) return;
+      const list = findReelList();
+      if (!list) return;
+      const distance = (s) => Math.abs(s.getBoundingClientRect().top - topOf(list));
+      const item = slides(list).filter((s) => s.offsetHeight).sort((a, b) => distance(a) - distance(b))[0];
+      lock = { list, item };
+      list.setAttribute('data-quietfeed-locked', '');
+      holdReel();
+    }
+
+    // Undo any movement, including Instagram's own next and previous buttons.
+    function holdReel() {
+      if (!lock?.item?.isConnected) return;
+      const drift = lock.item.getBoundingClientRect().top - topOf(lock.list);
+      if (Math.abs(drift) > 1) lock.list.scrollBy({ top: drift, behavior: 'instant' });
+    }
+
+    // Comments inside a locked reel must still scroll.
+    function hasInnerScroller(target) {
+      for (let el = target; el instanceof Element && el !== lock.list; el = el.parentElement) {
+        if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) return true;
+      }
+      return false;
+    }
+
+    function blockGesture(event) {
+      if (!lock || !lock.list.contains(event.target) || hasInnerScroller(event.target)) return;
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+    }
+
+    function blockKeys(event) {
+      if (!lock || !lock.list.isConnected) return;
+      if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return;
+      if (event.target.closest?.('input, textarea, [contenteditable="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+
+    function onClick(event) {
+      const link = event.target.closest?.('a[href]');
+      if (!link) return;
+      chosenAt = Date.now();
+      if (event.button || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const url = new URL(link.href, location.href);
+      if (url.origin !== location.origin) return;
+      const target = redirectFor(url.pathname, url.search, settings);
+      if (!target) return;
+      // Go straight to the filtered page instead of flashing the blocked one.
+      event.preventDefault();
+      event.stopPropagation();
+      location.assign(target);
+    }
+
+    // -- Wiring --
+    function scan() {
+      queued = false;
+      keepStyles();
+      checkAddress();
+      cleanFeed();
+      cleanSinglePost();
+      lockReel();
+    }
+    function queueScan() {
+      if (queued) return;
+      queued = true;
+      setTimeout(scan, 100);
+    }
+
+    applyStyles();
+    scan();
+    window.addEventListener('click', onClick, true);
+    window.addEventListener('keydown', blockKeys, true);
+    window.addEventListener('wheel', blockGesture, { capture: true, passive: false });
+    window.addEventListener('touchmove', blockGesture, { capture: true, passive: false });
+    window.addEventListener('scroll', holdReel, true);
+    window.addEventListener('resize', holdReel);
+    window.addEventListener('popstate', () => { chosenAt = Date.now(); queueScan(); });
+    new MutationObserver(queueScan).observe(document, { childList: true, subtree: true });
+    // Instagram changes the address without loading a page, so keep an eye on it.
+    setInterval(checkAddress, 300);
+
+    return {
+      update(changes) {
+        settings = { ...settings, ...changes };
+        document.querySelectorAll('[data-quietfeed-hidden], [data-quietfeed-gone]').forEach((el) => {
+          el.removeAttribute('data-quietfeed-hidden');
+          el.removeAttribute('data-quietfeed-gone');
+        });
+        applyStyles();
+        lastHref = '';
+        scan();
+      },
+    };
+  }
+
+  root.QuietFeed = { DEFAULTS, start, redirectFor, reelId };
+})(globalThis);

@@ -1,0 +1,43 @@
+plugins { id 'com.android.application' version '8.13.2' }
+
+// Signing details come from the environment, so the key never enters the repository.
+def keyFile = System.getenv('QUIETFEED_KEYSTORE')
+
+android {
+    namespace 'io.github.nlfn.quietfeed'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'io.github.nlfn.quietfeed'
+        minSdk 26
+        targetSdk 35
+        versionCode((findProperty('buildNumber') ?: '1') as int)
+        versionName "0.1.${versionCode}"
+        // Where the app looks for updates, as owner/name. Empty turns the check off.
+        buildConfigField 'String', 'UPDATE_REPO', "\"${findProperty('updateRepo') ?: ''}\""
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    if (keyFile) {
+        signingConfigs {
+            release {
+                storeFile file(keyFile)
+                storePassword System.getenv('QUIETFEED_KEYSTORE_PASSWORD')
+                keyAlias 'quietfeed'
+                keyPassword System.getenv('QUIETFEED_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release { if (keyFile) signingConfig signingConfigs.release }
+    }
+    sourceSets.main.assets.srcDirs = ['../../rules']
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.webkit:webkit:1.14.0'
+}
