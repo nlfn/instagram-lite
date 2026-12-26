@@ -151,8 +151,9 @@
     // it filled a good part of the screen for a moment and you then scrolled past
     // it yourself. Posts that move while the page loads must never count.
     // What was seen before this page loaded is hidden. The rest stays until you refresh.
-    const seenKey = 'quietfeed.seen.v2';
-    try { localStorage.removeItem('quietfeed.seenPosts'); } catch { /* the first version's list, which had mistakes */ }
+    const seenKey = 'quietfeed.seen.v3';
+    // Lists from earlier versions, which had posts in them that nobody had seen.
+    try { ['quietfeed.seenPosts', 'quietfeed.seen.v2'].forEach((old) => localStorage.removeItem(old)); } catch { /* blocked */ }
     const readSeen = () => { try { return JSON.parse(localStorage.getItem(seenKey)) || []; } catch { return []; } };
     const seenBefore = new Set(readSeen());
     const seenNow = new Set();
@@ -161,6 +162,13 @@
     const LOOK_EVERY = 250; // milliseconds
     let scrolledByHand = false;
     let showSeen = false; // set by tapping the "caught up" note
+
+    // True once the post's picture or video has arrived. Until then there is
+    // nothing to see, and the post is much shorter than it will be.
+    function hasLoaded(article) {
+      return [...article.querySelectorAll('img, video')].some((media) => media.offsetWidth > window.innerWidth * 0.5
+        && (media.matches('img') ? media.complete && media.naturalWidth > 0 : media.readyState >= 2));
+    }
 
     function watchPosts() {
       if (location.pathname !== '/' || settings.storiesView || !settings.hideSeenPosts) return;
@@ -174,7 +182,8 @@
         const id = postId(article);
         if (!id || seenNow.has(id)) continue;
         const showing = Math.min(box.bottom, screen) - Math.max(box.top, 0);
-        if (showing >= Math.min(box.height, screen) * 0.5) lookedAt.set(id, (lookedAt.get(id) ?? 0) + 1);
+        const looks = lookedAt.get(id) ?? 0;
+        if (looks < LOOKS && showing >= Math.min(box.height, screen) * 0.5 && hasLoaded(article)) lookedAt.set(id, looks + 1);
         if (scrolled && box.bottom < screen * 0.4 && lookedAt.get(id) >= LOOKS) {
           seenNow.add(id);
           added = true;

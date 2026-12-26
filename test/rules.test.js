@@ -301,10 +301,11 @@ test('an ad that cannot be skipped is shown rather than a black screen', async (
   await page.context().close();
 });
 
+const PICTURE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const seenFeed = (ids, height = 700) => '<main>' + ids.map((id) =>
-  `<article id="${id}" style="height:${height}px"><a href="/friend/p/${id}/">1h</a></article>`).join('') + '</main>';
+  `<article id="${id}" style="height:${height}px"><img src="${PICTURE}" style="display:block;width:100%;height:80px"><a href="/friend/p/${id}/">1h</a></article>`).join('') + '</main>';
 const manyIds = (count) => Array.from({ length: count }, (_, i) => `POSTID${10 + i}`);
-const saveSeen = (page, ids) => page.evaluate((all) => localStorage.setItem('quietfeed.seen.v2', JSON.stringify(all)), ids);
+const saveSeen = (page, ids) => page.evaluate((all) => localStorage.setItem('quietfeed.seen.v3', JSON.stringify(all)), ids);
 
 test('posts are not marked as seen just because the page loaded', async () => {
   // Before pictures load, posts are short, so several fit on the first screen.
@@ -330,6 +331,35 @@ test('posts you looked at and scrolled past are gone after a refresh, not before
   await page.waitForTimeout(500);
   assert.equal(await height(page, `#${ids[0]}`), 0);
   assert.ok(await height(page, `#${ids[2]}`) > 0, 'not reached yet');
+  await page.context().close();
+});
+
+test('posts whose pictures have not loaded are not marked, even while scrolling', async () => {
+  // Pictures arrive only after a refresh; until then each post is a short stub.
+  const ids = manyIds(12);
+  const stub = '<main>' + ids.map((id) => `<article id="${id}"><a href="/friend/p/${id}/">1h</a>`
+    + '<img src="/never.jpg" style="display:block;width:300px;min-height:90px"></article>').join('') + '</main>';
+  const page = await open('/?variant=following', {}, { '/': stub });
+  await swipe(page, 200, 500, 250);
+  await page.waitForTimeout(1200);
+  await swipe(page, 200, 500, 250);
+  await page.waitForTimeout(1200);
+  assert.ok(await page.evaluate(() => window.scrollY) > 100);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('quietfeed.seen.v3') ?? '[]')), []);
+  await page.context().close();
+});
+
+test('only the posts you passed are marked over a longer scroll', async () => {
+  const ids = manyIds(14);
+  const page = await open('/?variant=following', {}, { '/': seenFeed(ids) });
+  for (let i = 0; i < 6; i++) {
+    await swipe(page, 200, 700, 200);
+    await page.waitForTimeout(500);
+  }
+  const marked = await page.evaluate(() => JSON.parse(localStorage.getItem('quietfeed.seen.v3') ?? '[]'));
+  const passed = await page.$$eval('article', (all) => all.filter((el) => el.getBoundingClientRect().bottom < innerHeight * 0.4).map((el) => el.id));
+  assert.ok(marked.length >= 3);
+  assert.ok(marked.every((id) => passed.includes(id)), `${marked} / ${passed}`);
   await page.context().close();
 });
 
