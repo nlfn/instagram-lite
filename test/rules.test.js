@@ -50,7 +50,9 @@ async function open(address, settings = {}, pages = PAGES) {
       body: `<!DOCTYPE html><meta name="viewport" content="width=device-width, initial-scale=1"><body>${pages[url.pathname] ?? NAV + '<main>other</main>'}</body>`,
     });
   });
-  await context.addInitScript(`${RULES}\nQuietFeed.start(${JSON.stringify(settings)});`);
+  // Wrapped the same way as rulesScript() in MainActivity.java.
+  await context.addInitScript("if (window === top && location.hostname === 'www.instagram.com' && !window.QuietFeed) {"
+    + `${RULES}\nQuietFeed.start(${JSON.stringify(settings)});}`);
   await page.goto(SITE + address).catch((e) => { if (!/interrupted|ERR_ABORTED/.test(e.message)) throw e; });
   await page.waitForTimeout(600);
   return page;

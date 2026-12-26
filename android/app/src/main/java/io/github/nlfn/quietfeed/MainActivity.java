@@ -10,6 +10,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
@@ -49,6 +50,8 @@ public class MainActivity extends Activity {
         "Hide reels in the feed, even from people I follow",
         "Block the Reels tab and reel scrolling",
         "Block Explore"};
+
+    private static long lastPageCrash;
 
     private FrameLayout root;
     private WebView web;
@@ -207,8 +210,16 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-            // Android reclaimed the page's memory. Start again instead of crashing.
-            recreate();
+            // Android reclaimed the page's memory, or the page crashed. Start again,
+            // but give up if it happens twice in a row so the app never gets stuck.
+            long now = SystemClock.elapsedRealtime();
+            if (lastPageCrash != 0 && now - lastPageCrash < 60000) {
+                Toast.makeText(MainActivity.this, "Instagram keeps crashing. Please try again later.", Toast.LENGTH_LONG).show();
+                finish();
+            } else {
+                recreate();
+            }
+            lastPageCrash = now;
             return true;
         }
     }
