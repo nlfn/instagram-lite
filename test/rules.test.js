@@ -37,7 +37,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(() => browser.close());
 
-async function open(address, settings = {}, pages = PAGES) {
+async function open(address, settings = {}, pages = PAGES, script = '') {
   const context = await browser.newContext({ ...devices['Pixel 7'] });
   const page = await context.newPage();
   page.loads = [];
@@ -50,6 +50,7 @@ async function open(address, settings = {}, pages = PAGES) {
       body: `<!DOCTYPE html><meta name="viewport" content="width=device-width, initial-scale=1"><body>${pages[url.pathname] ?? NAV + '<main>other</main>'}</body>`,
     });
   });
+  await context.addInitScript(script);
   // Wrapped the same way as rulesScript() in MainActivity.java.
   await context.addInitScript("if (window === top && location.hostname === 'www.instagram.com' && !window.QuietFeed) {"
     + `${RULES}\nQuietFeed.start(${JSON.stringify(settings)});}`);
@@ -67,7 +68,6 @@ test('addresses are sent to the right place', async () => {
     ['/', '/?variant=following'],
     ['/reels/', '/?variant=following'],
     ['/reels/audio/123456/', '/?variant=following'],
-    ['/?quietfeed=stories', '/?quietfeed=stories'],
     ['/explore/', '/explore/search/'],
     ['/explore/people/', '/?variant=following'],
     ['/explore/search/', '/explore/search/'],
@@ -190,60 +190,141 @@ const HOME_WITH_STORIES = '<nav><a id="home" href="/">Home</a><a href="/direct/i
   + '<div id="tray"><ul><li><button id="circle" aria-label="Story by friend, not seen"><canvas width="60" height="60"></canvas></button></li></ul></div>'
   + '<div id="feed">' + post('friend', '') + post('stranger', '<div role="button">Follow</div>') + '</div><div id="loader" style="height:50px">loading</div></div>'
   + '<div id="side"><h4>Suggested for you</h4></div></div></main>';
-const FEED_WITHOUT_STORIES = NAV + '<main>' + post('friend', '') + '</main>';
-const homePages = { get '/'() { return this.stories ? HOME_WITH_STORIES : FEED_WITHOUT_STORIES; } };
+const told = (page) => page.evaluate(() => window.told.at(-1));
+// Stands in for the message channel that the app provides.
+const APP = 'window.told = []; window.quietFeedApp = { postMessage: (m) => window.told.push(JSON.parse(m)) };';
 
-test('the Stories button opens a page with only the stories row', async () => {
-  const pages = Object.create(homePages);
-  const page = await open('/?variant=following', {}, pages);
-  assert.ok(await height(page, '#friend') > 0);
-  assert.equal(await page.innerText('#quietfeed-button'), 'Stories');
-  pages.stories = true;
-  await page.click('#quietfeed-button');
-  await page.waitForTimeout(700);
-  assert.equal(where(page), '/?quietfeed=stories');
-  assert.ok(await page.locator('#circle').isVisible());
-  for (const id of ['friend', 'stranger', 'loader', 'side']) assert.equal(await page.locator(`#${id}`).isVisible(), false, id);
-  // Opening and closing a story comes back here, even without our address.
-  await page.evaluate(() => history.pushState({}, '', '/stories/friend/1/'));
-  await page.waitForTimeout(500);
-  assert.equal(await page.locator('#quietfeed-button').count(), 0);
-  await page.evaluate(() => history.pushState({}, '', '/'));
-  await page.waitForTimeout(600);
+test('the stories view shows only the stories row, pinned to the top', async () => {
+  const page = await open('/', { storiesView: true }, { '/': HOME_WITH_STORIES }, APP);
   assert.equal(where(page), '/');
   assert.ok(await page.locator('#circle').isVisible());
+  for (const id of ['home', 'friend', 'stranger', 'loader', 'side']) assert.equal(await page.locator(`#${id}`).isVisible(), false, id);
+  const row = await page.locator('[data-quietfeed-row]').boundingBox();
+  assert.equal(row.y, 0);
+  assert.equal((await told(page)).storiesHeight, row.height);
+  // A story opens in the same view, unfiltered, and closing it brings the row back.
+  const before = await page.evaluate(() => window.told.length);
+  await page.evaluate(() => history.pushState({}, '', '/stories/friend/1/'));
+  await page.waitForTimeout(500);
+  assert.ok(await page.locator('#home').isVisible());
+  assert.equal(await page.evaluate(() => window.told.length), before);
+  await page.evaluate(() => history.pushState({}, '', '/'));
+  await page.waitForTimeout(500);
+  assert.equal(where(page), '/');
   assert.equal(await page.locator('#stranger').isVisible(), false);
-  await page.click('#quietfeed-button');
-  await page.waitForTimeout(500);
-  assert.equal(where(page), '/?variant=following');
   await page.context().close();
 });
 
-test('Home leaves the stories page', async () => {
-  const page = await open('/?quietfeed=stories', {}, { '/': HOME_WITH_STORIES });
-  await page.click('#home');
-  await page.waitForTimeout(500);
-  assert.equal(where(page), '/?variant=following');
-  await page.context().close();
-});
-
-test('stories that load after the posts still show, and a missing row says so', async () => {
+test('a stories row that loads late is picked up', async () => {
   const late = HOME_WITH_STORIES.replace(/<div id="tray">.*?<\/ul><\/div>/, '<div id="tray"></div>');
-  const page = await open('/?quietfeed=stories', {}, { '/': late });
+  const page = await open('/', { storiesView: true }, { '/': late }, APP);
+  assert.equal(await told(page), undefined, 'still waiting');
+  await page.waitForTimeout(4800);
+  assert.equal((await told(page)).storiesHeight, 0);
   assert.equal(await page.locator('#stranger').isVisible(), false);
-  await page.waitForTimeout(10000);
-  assert.match(await page.innerText('#quietfeed-empty'), /No stories/);
-  await page.$eval('#tray', (el) => { el.innerHTML = '<a id="circle" href="/stories/friend/"><canvas></canvas></a>'; });
-  await page.waitForTimeout(500);
-  assert.ok(await page.locator('#circle').isVisible());
-  assert.equal(await page.locator('#quietfeed-empty').count(), 0);
-  assert.equal(await page.locator('#loader').isVisible(), false);
+  await page.$eval('#tray', (el) => { el.innerHTML = '<a id="circle" href="/stories/friend/"><canvas height="60"></canvas></a>'; });
+  await page.waitForTimeout(400);
+  assert.ok((await told(page)).storiesHeight >= 60);
   await page.context().close();
 });
 
-test('no Stories button before logging in', async () => {
-  const page = await open('/?variant=following', {}, { '/': '<main>Log in</main>' });
-  assert.equal(await page.locator('#quietfeed-button').count(), 0);
+test('the feed leaves a gap for the stories row and says where it is', async () => {
+  const bar = '<header id="bar" style="position:sticky;top:0;height:44px;background:#fff">bar</header>';
+  const feed = `<style>body{margin:0}</style>${bar}<main><div id="list">${post('friend', '')}${'<article style="height:900px">more</article>'.repeat(3)}</div></main>`;
+  const page = await open('/?variant=following', {}, { '/': feed }, APP);
+  assert.deepEqual(await told(page), { gap: 0, gapTop: 44, barBottom: 44 });
+  await page.evaluate(() => QuietFeed.page.setStoriesHeight(98.5));
+  await page.waitForTimeout(400);
+  assert.deepEqual(await told(page), { gap: 98.5, gapTop: 44, barBottom: 44 });
+  assert.equal(await page.$eval('#friend', (el) => el.getBoundingClientRect().top), 142.5);
+  // Scrolling must not change the reported place, or the row would drift.
+  const count = await page.evaluate(() => window.told.length);
+  await page.evaluate(() => window.scrollTo(0, 700));
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(() => window.told.length), count);
+  await page.evaluate(() => history.pushState({}, '', '/somebody/'));
+  await page.waitForTimeout(500);
+  assert.equal((await told(page)).gapTop, -1);
+  await page.context().close();
+});
+
+test('watched stories are left out, by label or by ring color', async () => {
+  const circle = (id, label, color) => `<li id="${id}"><button ${label ? `aria-label="${label}"` : ''}><canvas width="40" height="40" data-color="${color}"></canvas></button></li>`;
+  const home = `<main><div><div id="tray"><ul style="display:flex">
+    ${circle('new', 'Story by a, not seen', '')}${circle('old', 'Story by b, seen', '')}
+    ${circle('bright', 'Story by c', '#e1306c')}${circle('gray', 'Story by d', '#dbdbdb')}${circle('blank', 'Story by e', '')}
+    <li id="mine"><button aria-label="Your story">+</button></li></ul></div>${post('friend', '')}</div></main>
+    <canvas></canvas>`;
+  const draw = `addEventListener('DOMContentLoaded', () => document.querySelectorAll('canvas[data-color]').forEach((c) => {
+    if (!c.dataset.color) return;
+    const g = c.getContext('2d'); g.strokeStyle = c.dataset.color; g.lineWidth = 4; g.arc(20, 20, 16, 0, 7); g.stroke();
+  }));`;
+  const page = await open('/', { storiesView: true }, { '/': home }, APP + draw);
+  for (const id of ['new', 'bright', 'blank', 'mine']) assert.ok(await page.locator(`#${id}`).isVisible(), id);
+  for (const id of ['old', 'gray']) assert.equal(await page.locator(`#${id}`).isVisible(), false, id);
+  await page.evaluate(() => document.querySelectorAll('#new, #bright, #blank, #mine').forEach((el) => el.remove()));
+  await page.waitForTimeout(400);
+  assert.equal((await told(page)).storiesHeight, 0, 'nothing new, no row');
+  await page.context().close();
+});
+
+for (const nextButton of [true, false]) {
+  test(`an ad between stories is skipped ${nextButton ? 'with the Next button' : 'by tapping the right side'}`, async () => {
+    const viewer = `<style>body{margin:0}</style><div id="stage" style="height:100vh"><span id="tag">Sponsored</span><p>content</p></div>
+      ${nextButton ? '<button><svg aria-label="Next" width="20" height="20"></svg></button>' : ''}`;
+    const advance = `window.moves = 0; addEventListener('DOMContentLoaded', () => {
+      const target = ${nextButton} ? document.querySelector('button') : document.querySelector('#stage');
+      target.addEventListener('click', (e) => { if (${nextButton} || e.clientX > innerWidth / 2) { window.moves += 1; document.querySelector('#tag').textContent = 'friend'; } });
+    });`;
+    const page = await open('/stories/friend/1/', {}, { '/stories/friend/1/': viewer }, advance);
+    await page.waitForTimeout(800);
+    assert.equal(await page.evaluate(() => window.moves), 1);
+    assert.ok(await page.locator('#stage p').isVisible());
+    await page.context().close();
+  });
+}
+
+test('a story is not skipped because an ad waits off screen', async () => {
+  const viewer = '<button aria-label="Next" onclick="window.moves = 1">next</button><div style="position:fixed;left:100vw;top:50px;width:100vw">'
+    + '<span>Sponsored</span></div><p>friend</p>';
+  const page = await open('/stories/friend/1/', {}, { '/stories/friend/1/': viewer });
+  assert.ok(await page.locator('p').isVisible());
+  assert.equal(await page.evaluate(() => document.documentElement.hasAttribute('data-quietfeed-ad')), false);
+  await page.context().close();
+});
+
+test('an ad that cannot be skipped is shown rather than a black screen', async () => {
+  const page = await open('/stories/friend/1/', {}, { '/stories/friend/1/': '<span>Sponsored</span><p>ad</p>' });
+  assert.equal(await page.locator('p').isVisible(), false);
+  await page.waitForTimeout(3800);
+  assert.ok(await page.locator('p').isVisible());
+  await page.context().close();
+});
+
+test('posts you scrolled past are gone after a refresh, and a caught-up note follows', async () => {
+  const feed = (ids) => '<main>' + ids.map((id) => `<article id="${id}" style="height:700px"><a href="/friend/p/${id}/">1h</a></article>`).join('') + '</main>';
+  const ids = Array.from({ length: 16 }, (_, i) => `POSTID${10 + i}`);
+  const pages = { '/': feed(ids) };
+  const page = await open('/?variant=following', {}, pages);
+  assert.ok(await height(page, `#${ids[0]}`) > 0);
+  await page.evaluate(() => window.scrollTo(0, 1500));
+  await page.waitForTimeout(400);
+  assert.ok(await height(page, `#${ids[0]}`) > 0, 'still there until you refresh');
+  await page.reload();
+  await page.waitForTimeout(500);
+  assert.equal(await height(page, `#${ids[0]}`), 0);
+  assert.equal(await height(page, `#${ids[1]}`), 0);
+  assert.ok(await height(page, `#${ids[3]}`) > 0);
+  for (let y = 700; y < 12000; y += 600) {
+    await page.evaluate((to) => window.scrollTo(0, to), y);
+    await page.waitForTimeout(130);
+  }
+  pages['/'] = feed(['NEWPOST1', ...ids]);
+  await page.reload();
+  await page.waitForTimeout(500);
+  assert.equal(await height(page, '#NEWPOST1'), 700);
+  assert.equal(await page.locator('[data-quietfeed-end]').count(), 1);
+  assert.equal(await page.$$eval('article', (all) => all.filter((a) => a.offsetHeight > 0).length), 3); // new, note, last one never passed
   await page.context().close();
 });
 

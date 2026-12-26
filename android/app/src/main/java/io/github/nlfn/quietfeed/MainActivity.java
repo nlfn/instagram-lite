@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,7 +24,6 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -37,15 +37,21 @@ import java.util.Set;
 
 /** Shows the real instagram.com with the Quiet Feed rules loaded into every page. */
 public class MainActivity extends Activity {
-    private static final String HOME = "https://www.instagram.com/?variant=following";
+    static final String SITE = "https://www.instagram.com";
+    private static final String HOME = SITE + "/?variant=following";
     private static final String SETTINGS_ACTION = "io.github.nlfn.quietfeed.SETTINGS";
     private static final int PICK_FILES = 1;
 
     // Setting names used by rules/filter.js, with the wording shown to people.
     private static final String[] OPTION_KEYS = {
-        "followingFeed", "hideSuggested", "hideFeedReels", "blockReels", "blockExplore"};
+        "followingFeed", "showStories", "hideSeenStories", "skipStoryAds",
+        "hideSeenPosts", "hideSuggested", "hideFeedReels", "blockReels", "blockExplore"};
     private static final String[] OPTION_LABELS = {
         "Always open the Following feed",
+        "Show stories above the Following feed",
+        "Hide stories I've watched",
+        "Skip ads between stories",
+        "Hide posts I've scrolled past",
         "Hide ads and suggestions",
         "Hide reels in the feed, even from people I follow",
         "Block the Reels tab and reel scrolling",
@@ -55,8 +61,8 @@ public class MainActivity extends Activity {
 
     private FrameLayout root;
     private WebView web;
+    private StoriesRow stories; // null when switched off
     private SharedPreferences prefs;
-    private ScriptHandler rules;
     private ValueCallback<Uri[]> pendingFiles;
     private View fullscreen;
     private Updater updater;
@@ -66,24 +72,16 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         root = new FrameLayout(this);
-        web = new WebView(this);
-        web.setBackgroundColor(getColor(R.color.page));
+        web = newPage(false);
         root.addView(web);
+        if (isOn("showStories") && isOn("followingFeed")
+            && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) && canPreload()) {
+            WebView row = newPage(true);
+            stories = new StoriesRow(web, row);
+            root.addView(row, stories.rowSize());
+        }
         setContentView(root);
         keepClearOfSystemBars();
-
-        WebSettings settings = web.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        // Present the page as mobile Chrome so Instagram serves its normal phone site.
-        settings.setUserAgentString(settings.getUserAgentString()
-            .replace("; wv)", ")").replace("Version/4.0 ", ""));
-        web.setWebViewClient(new PageClient());
-        web.setWebChromeClient(new ChromeClient());
-        loadRules();
 
         updater = new Updater(this, prefs);
         if (state == null || web.restoreState(state) == null) {
@@ -96,11 +94,41 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** A view on instagram.com with the rules loaded into every page. */
+    private WebView newPage(boolean storiesView) {
+        WebView page = new WebView(this);
+        page.setBackgroundColor(getColor(R.color.page));
+        WebSettings settings = page.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        // Present the page as mobile Chrome so Instagram serves its normal phone site.
+        settings.setUserAgentString(settings.getUserAgentString()
+            .replace("; wv)", ")").replace("Version/4.0 ", ""));
+        page.setWebViewClient(new PageClient(storiesView));
+        page.setWebChromeClient(new ChromeClient());
+        // Runs before Instagram's own code. Without this feature, PageClient adds
+        // the rules a little later instead.
+        if (canPreload()) {
+            WebViewCompat.addDocumentStartJavaScript(page, rulesScript(storiesView), Set.of(SITE));
+        }
+        return page;
+    }
+
+    private boolean isOn(String key) {
+        return prefs.getBoolean(key, true);
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         Uri link = instagramLink(intent);
-        if (link != null) web.loadUrl(link.toString());
+        if (link != null) {
+            if (stories != null) stories.close();
+            web.loadUrl(link.toString());
+        }
         if (SETTINGS_ACTION.equals(intent.getAction())) showSettings();
     }
 
@@ -136,10 +164,11 @@ public class MainActivity extends Activity {
 
     // ---- Rules ----
 
-    private String rulesScript() {
+    private String rulesScript(boolean storiesView) {
         try (InputStream in = getAssets().open("filter.js")) {
             JSONObject choices = new JSONObject();
-            for (String key : OPTION_KEYS) choices.put(key, prefs.getBoolean(key, true));
+            for (String key : OPTION_KEYS) choices.put(key, isOn(key));
+            choices.put("storiesView", storiesView);
             String filter = new String(readAll(in), StandardCharsets.UTF_8);
             return "if (window === top && location.hostname === 'www.instagram.com' && !window.QuietFeed) {"
                 + filter + "\nQuietFeed.start(" + choices + ");}";
@@ -159,17 +188,9 @@ public class MainActivity extends Activity {
         return WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
     }
 
-    /** Registers the rules to run before Instagram's own code on every page. */
-    private void loadRules() {
-        if (!canPreload()) return; // PageClient adds them a little later instead
-        if (rules != null) rules.remove();
-        rules = WebViewCompat.addDocumentStartJavaScript(
-            web, rulesScript(), Set.of("https://www.instagram.com"));
-    }
-
     void showSettings() {
         boolean[] checked = new boolean[OPTION_KEYS.length];
-        for (int i = 0; i < checked.length; i++) checked[i] = prefs.getBoolean(OPTION_KEYS[i], true);
+        for (int i = 0; i < checked.length; i++) checked[i] = isOn(OPTION_KEYS[i]);
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
             .setTitle("Quiet Feed " + BuildConfig.VERSION_NAME)
             .setMultiChoiceItems(OPTION_LABELS, checked, (d, i, on) -> checked[i] = on)
@@ -178,8 +199,7 @@ public class MainActivity extends Activity {
                 SharedPreferences.Editor edit = prefs.edit();
                 for (int i = 0; i < checked.length; i++) edit.putBoolean(OPTION_KEYS[i], checked[i]);
                 edit.apply();
-                loadRules();
-                web.reload();
+                recreate(); // reopens the current page with the new choices
             });
         if (Updater.isEnabled()) dialog.setNeutralButton("Check for update", (d, w) -> updater.checkNow());
         dialog.show();
@@ -188,6 +208,17 @@ public class MainActivity extends Activity {
     // ---- Page events ----
 
     private class PageClient extends WebViewClient {
+        private final boolean storiesView;
+
+        PageClient(boolean storiesView) {
+            this.storiesView = storiesView;
+        }
+
+        @Override
+        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+            if (storiesView) stories.onAddress(Uri.parse(url));
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
@@ -205,7 +236,8 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap icon) {
-            if (!canPreload()) view.evaluateJavascript(rulesScript(), null);
+            if (!canPreload()) view.evaluateJavascript(rulesScript(storiesView), null);
+            if (!storiesView && stories != null) stories.onFeedLoading();
         }
 
         @Override
@@ -243,15 +275,14 @@ public class MainActivity extends Activity {
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
             fullscreen = view;
+            view.setBackgroundColor(Color.BLACK);
             root.addView(view);
-            web.setVisibility(View.GONE);
         }
 
         @Override
         public void onHideCustomView() {
             root.removeView(fullscreen);
             fullscreen = null;
-            web.setVisibility(View.VISIBLE);
         }
     }
 
@@ -277,6 +308,7 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (fullscreen != null) web.getWebChromeClient().onHideCustomView();
+        else if (stories != null && stories.isOpen()) stories.goBack();
         else if (web.canGoBack()) web.goBack();
         else super.onBackPressed();
     }
@@ -291,6 +323,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         web.onPause(); // stops video and sound
+        if (stories != null) stories.view.onPause();
         CookieManager.getInstance().flush(); // keeps you signed in
     }
 
@@ -298,6 +331,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         web.onResume();
+        if (stories != null) stories.view.onResume();
     }
 
     @Override
@@ -305,6 +339,7 @@ public class MainActivity extends Activity {
         updater.close();
         root.removeAllViews();
         web.destroy();
+        if (stories != null) stories.view.destroy();
         super.onDestroy();
     }
 }

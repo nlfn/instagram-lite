@@ -6,7 +6,8 @@ It is a personal project and is not connected to Instagram or Meta.
 ## What it does
 
 - Opens your Following feed instead of the mixed home feed.
-- Shows stories on their own page. Tap the Stories button on the feed to open it.
+- Shows new stories from people you follow at the top of the feed, and skips the ads between them.
+- After a refresh, leaves out stories you watched and posts you scrolled past. The list of posts stays on your phone.
 - Hides ads, "Suggested for you" posts, and reels in the feed.
 - Removes the Reels tab and the Explore grid. Searching for people still works.
 - Plays a reel that someone sends you or that you open from a link, and stops you scrolling to the next one.
@@ -32,6 +33,7 @@ To check by hand, or to change what is hidden, press and hold the app icon and t
 - There are no notifications for messages or likes.
 - Instagram changes its pages often, so a rule can stop working until it is updated.
 - The labels it looks for are in English.
+- Skipping a story ad can take a moment, and some ads may not be skippable.
 
 ## Working on it
 
