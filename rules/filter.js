@@ -396,9 +396,34 @@
     }
 
     // -- Ads between stories --
-    // Hides the ad and moves on, the way a tap on the right side would. Gives up
-    // after a few tries, so an ad that cannot be skipped just plays.
+    // Hides the ad and moves on, the way a tap on the right side would, or on the
+    // left side if you were going back. Gives up after a few tries, so an ad that
+    // cannot be skipped just plays.
     let tries = 0;
+    let goingBack = false; // which way to leave the ad on screen now
+    let wentBackAt = 0; // when you, or a skip on your behalf, last went back
+    let storyTouch = null;
+
+    // Notices taps on the left third, and swipes to the previous person.
+    function watchStoryTouch(event) {
+      if (!event.isTrusted || !location.pathname.startsWith('/stories/')) return;
+      const { clientX: x, clientY: y } = event.changedTouches[0];
+      if (event.type === 'touchstart') {
+        storyTouch = { x, y };
+        return;
+      }
+      if (!storyTouch) return;
+      const across = x - storyTouch.x;
+      const tapped = Math.hypot(across, y - storyTouch.y) < 15;
+      const button = event.target.closest?.('button, [role="button"]');
+      const label = button?.getAttribute('aria-label') ?? button?.querySelector('[aria-label]')?.getAttribute('aria-label');
+      let back = tapped ? x < window.innerWidth / 3 : across > 40;
+      if (tapped && label === 'Next') back = false;
+      if (tapped && label === 'Previous') back = true;
+      wentBackAt = back ? Date.now() : 0;
+      storyTouch = null;
+    }
+
     function onScreen(el) {
       const box = el.getBoundingClientRect();
       const x = box.left + box.width / 2;
@@ -407,17 +432,20 @@
     function skipStoryAd() {
       const ad = settings.skipStoryAds && location.pathname.startsWith('/stories/')
         && labelled(document, AD_LABELS).some(onScreen); // the next story can be waiting off screen
-      if (!ad) tries = 0;
-      else tries += 1;
+      // Only an ad that follows right after going back is left backwards. If a story
+      // simply ends and an ad comes next, the way is forward.
+      if (ad && tries === 0) goingBack = Date.now() - wentBackAt < 1500;
+      tries = ad ? tries + 1 : 0;
       const trying = ad && tries <= 8;
       document.documentElement?.toggleAttribute('data-quietfeed-ad', trying);
       if (!trying) return;
-      const next = document.querySelector('[aria-label="Next"]');
-      if (next) {
-        (next.closest('button, [role="button"]') ?? next).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      if (goingBack) wentBackAt = Date.now(); // there may be another ad before this one
+      const arrow = document.querySelector(goingBack ? '[aria-label="Previous"]' : '[aria-label="Next"]');
+      if (arrow) {
+        (arrow.closest('button, [role="button"]') ?? arrow).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         return;
       }
-      const at = { clientX: window.innerWidth * 0.9, clientY: window.innerHeight * 0.5 };
+      const at = { clientX: window.innerWidth * (goingBack ? 0.1 : 0.9), clientY: window.innerHeight * 0.5 };
       // The page is hidden, which makes it untouchable, so show it just to look.
       document.documentElement.removeAttribute('data-quietfeed-ad');
       const target = document.elementFromPoint(at.clientX, at.clientY);
@@ -695,6 +723,8 @@
     applyStyles();
     window.addEventListener('click', onClick, true);
     window.addEventListener('keydown', blockKeys, true);
+    window.addEventListener('touchstart', watchStoryTouch, { capture: true, passive: true });
+    window.addEventListener('touchend', watchStoryTouch, { capture: true, passive: true });
     window.addEventListener('touchstart', onTouchStart, { capture: true, passive: false });
     window.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
     window.addEventListener('touchend', onTouchEnd, true);

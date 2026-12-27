@@ -316,6 +316,34 @@ test('a story is not skipped because an ad waits off screen', async () => {
   await page.context().close();
 });
 
+for (const buttons of [true, false]) {
+  test(`going back past ads in stories works ${buttons ? 'with buttons' : 'with taps on the page'}`, async () => {
+    const viewer = `<style>body{margin:0}</style><div id="stage" style="height:90vh"><span id="tag"></span><p>content</p></div>
+      ${buttons ? '<button aria-label="Previous">p</button><button aria-label="Next">n</button>' : ''}`;
+    const script = `window.items = ['first', 'Sponsored', 'Sponsored', 'second']; window.at = 0;
+      window.move = (by) => { at = Math.min(items.length - 1, Math.max(0, at + by)); document.querySelector('#tag').textContent = items[at]; };
+      addEventListener('DOMContentLoaded', () => {
+        move(0);
+        document.querySelector('#stage').addEventListener('click', (e) => move(e.clientX < innerWidth / 3 ? -1 : 1));
+        document.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => move(b.textContent === 'p' ? -1 : 1)));
+      });`;
+    const page = await open('/stories/friend/1/', {}, { '/stories/friend/1/': viewer }, script);
+    const now = () => page.innerText('#tag');
+    await page.touchscreen.tap(350, 300);
+    await page.waitForTimeout(1500);
+    assert.equal(await now(), 'second', 'forward over both ads');
+    await page.touchscreen.tap(40, 300);
+    await page.waitForTimeout(1500);
+    assert.equal(await now(), 'first', 'back over both ads');
+    // The story then ends by itself, which moves on to the ad: go forward again.
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => move(1));
+    await page.waitForTimeout(1500);
+    assert.equal(await now(), 'second', 'forward when a story ends');
+    await page.context().close();
+  });
+}
+
 test('an ad that cannot be skipped is shown rather than a black screen', async () => {
   const page = await open('/stories/friend/1/', {}, { '/stories/friend/1/': '<span>Sponsored</span><p>ad</p>' });
   assert.equal(await page.locator('p').isVisible(), false);
