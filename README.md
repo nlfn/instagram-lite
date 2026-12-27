@@ -9,6 +9,7 @@ It is a personal project and is not connected to Instagram or Meta.
 - Shows new stories from people you follow at the top of the feed, and skips the ads between them.
 - After a refresh, leaves out stories you watched and posts you scrolled past. The list of posts stays on your phone.
 - Hides ads and "Suggested for you" posts.
+- Plays a reel at double speed while you hold your finger on it, and zooms a photo while you pinch it.
 - Removes the Reels tab and the Explore grid. Searching for people still works.
 - Plays a reel from your feed, a message or a link, and stops you scrolling to the next one.
 

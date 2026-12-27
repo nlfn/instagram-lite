@@ -98,6 +98,14 @@
           position: absolute; top: 64px; left: 24px; right: 24px; text-align: center; font: 16px/1.5 system-ui, sans-serif;
         }
         [data-quietfeed-end="done"]::before { content: "You're all caught up. Tap here to show posts you've already seen."; }
+        #quietfeed-badge {
+          position: fixed; z-index: 2147483647; top: 72px; left: 50%; transform: translateX(-50%); pointer-events: none;
+          padding: 6px 14px; border-radius: 16px; background: #000000b3; color: #fff; font: 600 15px system-ui, sans-serif;
+        }
+        #quietfeed-zoom {
+          position: fixed; z-index: 2147483647; margin: 0; max-width: none; max-height: none; pointer-events: none;
+          box-shadow: 0 0 0 200vmax #00000099;
+        }
         [data-quietfeed-ad] body { visibility: hidden !important; }
         [data-quietfeed-ad] { background: #000 !important; }
         html[data-quietfeed-stories] { overflow: hidden !important; }
@@ -520,7 +528,131 @@
       event.stopPropagation();
     }
 
+    // -- Hold for double speed, pinch to zoom --
+    // Instagram's app has both, its website has neither. Stories keep their own
+    // gesture: holding one pauses it.
+    const HOLD_AFTER = 400; // milliseconds
+    let hold = null; // { x, y, timer } while waiting, plus { video, rate } once active
+    let zoom = null; // { photo, copy, x, y, spread }
+    let ignoreClicksUntil = 0; // lifting your fingers must not count as a tap
+
+    // Instagram lays invisible layers over its pictures and videos, so look through them.
+    function mediaAt(x, y, tag) {
+      return document.elementsFromPoint(x, y).find((el) => el.matches(tag) && el.offsetWidth > window.innerWidth * 0.5);
+    }
+
+    function pinchOf(touches) {
+      const [a, b] = touches;
+      return {
+        x: (a.clientX + b.clientX) / 2,
+        y: (a.clientY + b.clientY) / 2,
+        spread: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+      };
+    }
+
+    function claim(event) {
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+    }
+
+    function onTouchStart(event) {
+      if (location.pathname.startsWith('/stories/') || settings.storiesView) return;
+      if (event.touches.length === 1) {
+        const { clientX: x, clientY: y } = event.touches[0];
+        const video = mediaAt(x, y, 'video');
+        if (video && !event.target.closest?.('input, textarea, [contenteditable="true"]')) {
+          hold = { x, y, timer: setTimeout(() => speedUp(video), HOLD_AFTER) };
+        }
+        return;
+      }
+      endHold();
+      if (zoom) return claim(event);
+      const pinch = event.touches.length === 2 && pinchOf(event.touches);
+      const photo = pinch && !mediaAt(pinch.x, pinch.y, 'video') && mediaAt(pinch.x, pinch.y, 'img');
+      if (!photo) return;
+      claim(event);
+      startZoom(photo, pinch);
+    }
+
+    function onTouchMove(event) {
+      if (zoom && event.touches.length === 2) {
+        claim(event);
+        const now = pinchOf(event.touches);
+        const scale = Math.min(5, Math.max(1, now.spread / zoom.spread));
+        zoom.copy.style.transform = `translate(${now.x - zoom.x}px, ${now.y - zoom.y}px) scale(${scale})`;
+      } else if (hold?.video) {
+        claim(event);
+      } else if (hold) {
+        const { clientX, clientY } = event.touches[0];
+        if (Math.hypot(clientX - hold.x, clientY - hold.y) > 10) endHold(); // a swipe, not a hold
+      }
+    }
+
+    function onTouchEnd(event) {
+      if (hold?.video || zoom) {
+        event.stopPropagation();
+        ignoreClicksUntil = Date.now() + 400;
+      }
+      endHold();
+      if (event.touches.length < 2) endZoom();
+    }
+
+    function speedUp(video) {
+      const playing = !video.paused;
+      Object.assign(hold, { video, rate: video.playbackRate });
+      video.playbackRate = 2;
+      showBadge('2x');
+      // Instagram may take the press as a request to pause.
+      hold.keepPlaying = () => { if (playing && hold?.video === video) video.play().catch(() => {}); };
+      video.addEventListener('pause', hold.keepPlaying);
+      if (playing && video.paused) hold.keepPlaying();
+    }
+
+    function endHold() {
+      if (!hold) return;
+      clearTimeout(hold.timer);
+      const { video, rate, keepPlaying } = hold;
+      hold = null;
+      if (!video) return;
+      video.removeEventListener('pause', keepPlaying);
+      video.playbackRate = rate;
+      showBadge('');
+    }
+
+    function showBadge(label) {
+      document.getElementById('quietfeed-badge')?.remove();
+      if (!label) return;
+      const badge = document.createElement('div');
+      badge.id = 'quietfeed-badge';
+      badge.textContent = label;
+      document.documentElement.append(badge);
+    }
+
+    // Zooms a copy that floats above the page, because the real photo is cut off at
+    // the edges of its post. Letting go puts it back, as in Instagram's app.
+    function startZoom(photo, pinch) {
+      const box = photo.getBoundingClientRect();
+      const copy = document.createElement('img');
+      copy.id = 'quietfeed-zoom';
+      copy.src = photo.currentSrc || photo.src;
+      copy.style.cssText = `left:${box.left}px; top:${box.top}px; width:${box.width}px; height:${box.height}px;
+        object-fit:${getComputedStyle(photo).objectFit}; transform-origin:${pinch.x - box.left}px ${pinch.y - box.top}px;`;
+      document.getElementById('quietfeed-zoom')?.remove();
+      document.documentElement.append(copy);
+      zoom = { photo, copy, ...pinch };
+    }
+
+    function endZoom() {
+      if (!zoom) return;
+      const { copy } = zoom;
+      zoom = null;
+      copy.style.transition = 'transform 0.2s ease-out';
+      copy.style.transform = 'none';
+      setTimeout(() => copy.remove(), 220);
+    }
+
     function onClick(event) {
+      if (Date.now() < ignoreClicksUntil) return claim(event);
       if (event.target.closest?.('[data-quietfeed-end="done"]')) {
         showSeen = true;
         cleanFeed();
@@ -563,6 +695,14 @@
     applyStyles();
     window.addEventListener('click', onClick, true);
     window.addEventListener('keydown', blockKeys, true);
+    window.addEventListener('touchstart', onTouchStart, { capture: true, passive: false });
+    window.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    window.addEventListener('touchend', onTouchEnd, true);
+    window.addEventListener('touchcancel', onTouchEnd, true);
+    // A long press must not open a menu or start dragging, which would end the hold.
+    for (const type of ['contextmenu', 'dragstart']) {
+      window.addEventListener(type, (event) => { if (hold || zoom) claim(event); }, true);
+    }
     window.addEventListener('wheel', blockGesture, { capture: true, passive: false });
     window.addEventListener('touchmove', blockGesture, { capture: true, passive: false });
     window.addEventListener('scroll', () => {

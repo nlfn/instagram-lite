@@ -453,6 +453,84 @@ test('seen posts never flash up when more posts load', async () => {
   await page.context().close();
 });
 
+async function fingers(page) {
+  const cdp = await page.context().newCDPSession(page);
+  return (type, ...points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+}
+
+test('holding a reel plays it at double speed until you let go', async () => {
+  const reel = `<style>body{margin:0}</style><video style="width:100%;height:80vh"></video>
+    <div id="layer" style="position:absolute;inset:0" onclick="window.taps = (window.taps || 0) + 1"></div>`;
+  const page = await open('/reel/FIRST11111/', {}, { '/reel/FIRST11111/': reel });
+  // Stand in for a playing video that Instagram pauses when it is pressed.
+  await page.evaluate(() => {
+    const video = document.querySelector('video');
+    window.paused = false;
+    Object.defineProperty(video, 'paused', { get: () => window.paused });
+    video.play = async () => { window.paused = false; };
+    addEventListener('pointerdown', () => setTimeout(() => { window.paused = true; video.dispatchEvent(new Event('pause')); }, 550));
+  });
+  const touch = await fingers(page);
+  const rate = () => page.$eval('video', (video) => video.playbackRate);
+  await touch('touchStart', [200, 300]);
+  await page.waitForTimeout(150);
+  assert.equal(await rate(), 1, 'not yet');
+  await page.waitForTimeout(600);
+  assert.equal(await rate(), 2);
+  assert.equal(await page.innerText('#quietfeed-badge'), '2x');
+  assert.equal(await page.evaluate(() => window.paused), false, 'keeps playing');
+  await touch('touchEnd');
+  await page.waitForTimeout(200);
+  assert.equal(await rate(), 1);
+  assert.equal(await page.locator('#quietfeed-badge').count(), 0);
+  assert.equal(await page.evaluate(() => window.taps), undefined, 'letting go is not a tap');
+  await page.waitForTimeout(400);
+  await page.touchscreen.tap(200, 300);
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.taps), 1, 'a normal tap still works');
+  assert.equal(await rate(), 1);
+  await page.context().close();
+});
+
+test('swiping over a video scrolls the feed at normal speed, and stories keep their own hold', async () => {
+  const video = '<video style="width:100%;height:500px"></video>';
+  const page = await open('/?variant=following', {}, { '/': `<main><article>${video}</article><div style="height:3000px"></div></main>`,
+    '/stories/friend/1/': video });
+  await swipe(page, 200, 400, 100);
+  assert.ok(await page.evaluate(() => window.scrollY) > 100);
+  assert.equal(await page.$eval('video', (el) => el.playbackRate), 1);
+  await page.goto(`${SITE}/stories/friend/1/`);
+  const touch = await fingers(page);
+  await touch('touchStart', [200, 300]);
+  await page.waitForTimeout(600);
+  assert.equal(await page.$eval('video', (el) => el.playbackRate), 1);
+  await touch('touchEnd');
+  await page.context().close();
+});
+
+test('pinching a photo zooms it, and letting go puts it back', async () => {
+  const feed = `<style>body{margin:0}</style><main><article style="overflow:hidden"><img id="photo" src="${PICTURE}" style="display:block;width:100%;height:400px">
+    <a id="layer" href="/friend/p/PHOTO111/" style="position:absolute;top:0;left:0;width:100%;height:400px"></a></article><div style="height:3000px"></div></main>`;
+  const page = await open('/?variant=following', {}, { '/': feed });
+  const touch = await fingers(page);
+  await touch('touchStart', [180, 200], [220, 200]);
+  for (let i = 1; i <= 8; i++) {
+    await touch('touchMove', [180 - i * 5, 200 + i * 3], [220 + i * 5, 200 + i * 3]);
+    await page.waitForTimeout(16);
+  }
+  const box = await page.locator('#quietfeed-zoom').boundingBox();
+  assert.ok(Math.abs(box.width - 412 * 3) < 5, `three times as wide, got ${box.width}`);
+  // The spot between the fingers stays between the fingers.
+  assert.ok(Math.abs((200 - box.x) / box.width - 200 / 412) < 0.01);
+  assert.ok(Math.abs((224 - box.y) / box.height - 200 / 400) < 0.01);
+  assert.equal(await page.evaluate(() => window.scrollY), 0, 'the page stays still');
+  await touch('touchEnd');
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#quietfeed-zoom').count(), 0);
+  assert.equal(where(page), '/?variant=following', 'letting go does not open the post');
+  await page.context().close();
+});
+
 test('a single post hides the tiles of other posts', async () => {
   const page = await open('/p/POST111111/');
   assert.equal(await page.locator('#more').isVisible(), false);
